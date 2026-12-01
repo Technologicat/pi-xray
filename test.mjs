@@ -377,7 +377,7 @@ test("the system prompt's bulk is counted from sections and added tools", () => 
 test("the session-directory encoding matches pi's", () => {
   // One line of encoding (cwd → --home-user-x--) and it decides which sessions
   // the tool even finds. Assert agreement with pi rather than restating the rule.
-  for (const cwd of ["/home/jje/Documents/lmstudio_mcp", "/tmp", "/home/jje"]) {
+  for (const cwd of ["/home/someone/Documents/project", "/tmp", "/home/someone"]) {
     assert.equal(sessionDirFor(cwd, "/tmp/agent"),
       pi.sm.getDefaultSessionDir(cwd, "/tmp/agent"), `encoding differs for ${cwd}`);
   }

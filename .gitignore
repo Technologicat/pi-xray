@@ -1,3 +1,0 @@
-# nothing here is generated; kept so scratch runs (fixtures, profiles) stay out
-*.log
-playwright-mcp/

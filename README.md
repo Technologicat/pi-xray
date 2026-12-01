@@ -30,10 +30,18 @@ gufo/flash-next  thinking=medium  session 01a231ee…
 Node ≥ 20 (whatever pi runs on). One file, no dependencies.
 
 ```sh
-ln -s "$PWD/pi-ctx.mjs" ~/.pi/agent/bin/pi-ctx     # ~/.pi/agent/bin is on PATH
+git clone git@github.com:Technologicat/pi-ctx.git ~/Documents/koodit/pi-ctx
+ln -s ~/Documents/koodit/pi-ctx/pi-ctx.mjs ~/.pi/agent/bin/pi-ctx
 ```
 
-It reads, and never writes — safe to run against the session you are typing in.
+`~/.pi/agent/bin` is on `PATH`, so `pi-ctx` then works from any shell — including
+the ones pi's own shell tool runs, where it picks up `$PI_SESSION_FILE` and reads
+the session you are typing in. It reads, and never writes; see
+[Tests](#tests) for why that is a contract rather than a preference.
+
+Works with pi 1.7.x. It imports pi's accounting functions by path rather than
+reimplementing them, so a pi that moves those files shows up as a loud failure
+naming the paths it tried — never as a plausible-looking wrong number.
 
 ## Usage
 
@@ -65,11 +73,12 @@ sudden jump, and the row that killed a session:
 Exit codes: **0** readout produced, **1** nothing to read (no session file, no
 usage on the branch), **2** usage error (bad flag, missing file, pi not found).
 
-A real `--all`, over the sessions of a long-running project — this is the view
-that tells you which session to revive and which to abandon:
+A real `--all`, over the sessions of a long-running project (paths and session
+ids anonymised, numbers as printed) — the view that tells you which session to
+revive and which to abandon:
 
 ```
-sessions of /home/jje/Documents/lmstudio_mcp/poseman
+sessions of ~/projects/a-long-one
   session              model                       used   %thr  rounds cmpt  status
   01a22b02…            gufo/flash-next          217 560    89%     717    5  OK  2m ago
   01a21d8e…            gufo/flash-next          201 320    82%     429    3  OK  1.9d ago
@@ -77,6 +86,11 @@ sessions of /home/jje/Documents/lmstudio_mcp/poseman
   01a187a6…            gufo/flash-next          217 119    88%    1840   19  OK  5.0d ago
   01a1427d…            lmstudio/qwen            147 103      ?     370    7  UNKNOWN  34.6d ago
 ```
+
+The `UNKNOWN` rows are sessions that name a model since dropped from
+`models.json` — no window, so no percentage, and the tool says so instead of
+guessing. The `OVER THRESHOLD` one had gone quiet for four days with no
+compaction entry after it, which is the wedge the next section is about.
 
 ## Why the number is pi's number
 
@@ -179,3 +193,7 @@ Working, in daily use. Known limitations, all stated rather than papered over:
 - `shape` shares are heuristic (`estimateTokens` is chars/4).
 - `≈ N rounds at median/round` is arithmetic on the last ten deltas, not a
   forecast; one screenshot-heavy round changes the picture.
+
+## License
+
+[BSD 2-Clause](LICENSE.md).
