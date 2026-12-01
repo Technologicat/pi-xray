@@ -1,0 +1,136 @@
+# pi-xray milestone — one repo for pi session forensics
+
+**Status:** design settled 2026-12-01 (decided in the session that built `pi-ctx`); build
+scheduled 2026-12-02. Nothing here is started.
+
+## The decision
+
+`pi-ctx` becomes **`pi-xray`**: one repo holding the small CLI tools that read pi session
+JSONL. Three tools in scope, one shared core.
+
+Renaming is cheap now and only now — the repo is a day old, the clone URL still redirects
+forever-in-practice (until something else claims `pi-ctx`), and the only consumers are the
+three machines in this fleet.
+
+**Why one repo, and why that reason is not "small repos are annoying":** all three tools need
+the same three sharp-edged primitives, and getting any of them wrong is silent:
+
+1. locate the session file (cwd → `--home-user-x--` encoding; header-`cwd` check before
+   trusting a newest-by-mtime file);
+2. read it **read-only and tolerantly** — pi's own `loadEntriesFromFile()` repairs a missing
+   trailing newline with `appendFileSync`, which splices a live session's in-progress record
+   in half;
+3. infer the branch (`leaf =` last entry in file order, which is how `SessionManager._buildIndex`
+   infers it on resume).
+
+Two implementations of "which session is current" is an arbitrary pair: the readout and the
+transcript tool disagreeing, or one of them clobbering a live file. One repo is forced by that
+coupling. Taste agrees, as a second and weaker vote.
+
+## Structure
+
+```
+pi-xray/
+  lib/session.mjs     discovery, tolerant read, branch/tip walk, pi-dist locate + import
+  lib/context.mjs     the token accounting currently in pi-ctx.mjs (imports pi's own functions)
+  bin/pi-ctx          readout (existing tool, unrenamed — it is what people type)
+  bin/pi-thoughtreader   recover-thinking, ported (§ port)
+  bin/pi-transcript      history / context extractor (§ extractor)
+  test/               node:test, one suite; fidelity tests assert agreement with pi's functions
+  DEFERRED.md         open items travel with this code
+  README.md           tool table, one section per tool
+```
+
+`bin/` here means "entry points", not a PATH directory: the install is a symlink per tool into
+`~/.pi/agent/bin`, which pi itself prepends to `PATH` for every shell it spawns
+(`utils/shell.js` → `getShellEnv`), so nothing needs a `PATH` edit for agent use. An install
+script symlinks all three at once — today's one-line `ln -s` becomes three, which is the point
+where a human forgets.
+
+## `pi-transcript` — the extractor
+
+**Motivation (the user's, verbatim in spirit):** salvage *chats* — session logs with tool
+output stripped completely or mostly, small enough to hand to a model in Open WebUI and discuss
+what happened in the terminal. Proven workflow: Claude Code logs → claude.ai, via
+`cc-log-extract.py` (`substrate-independent/scripts/`, 492 lines + pytest).
+
+Language: **JS**, and not by default. `cc-log-extract`'s own logic is CC-specific
+(`message.model` string shapes, CC-turn tagging), so Python buys ~zero reuse with the sibling;
+and JS buys the second mode below for free. `cc-log-extract` is a shape-of-capabilities
+reference, not a thing to port.
+
+Two modes:
+
+- **`--transcript`** — the whole history, tree and all: user/assistant turns, thinking included
+  or not (`--thinking`), tool calls summarised to one line or dropped (`--tools none|summary|full`),
+  model and reasoning level per turn, compaction boundaries marked. The salvage path.
+- **`--context`** — what pi would actually send *right now*: compaction-truncated,
+  branch-correct, via pi's own `buildSessionProjection`. Not reachable from Python without
+  re-implementing pi's projection, i.e. guessing. This is `pi-ctx`'s token question answered in
+  text, and the two tools share `lib/context.mjs` to say the same thing about the same session.
+
+From `cc-log-extract`, worth carrying over: multi-session input, `-o` output, per-turn model
+tagging, and the discipline of keeping the raw model identifier verbatim somewhere (grouping is
+a convenience; the raw string is the record).
+
+**Acceptance test for the salvage mode**, since it is the point of the tool: a real session of
+~150 k tokens renders under a stated budget (say 20 k) while keeping every user prompt, every
+assistant text block, and the tool-call *names and arguments* — and the render round-trips: it
+contains enough that a cold reader can say what the session decided. A byte-count reduction with
+no such check is a metric, not a capability.
+
+## `pi-thoughtreader` — recover-thinking, ported
+
+Today: `~/.pi/agent/bin/recover-thinking`, Python, ~150 lines, and **unversioned** —
+`~/Documents/koodit` is not a repo, so the only copies are two on maia (identical md5) and one
+hand-placed on pleione. Electra unchecked (offline tonight). Documented in the global
+`~/.pi/agent/AGENTS.md` ("Recovering truncated thinking"), which means the other boxes are told
+to use a tool they may not have and nobody can diff. Hence: git it.
+
+Gains from the port:
+
+- **branch awareness** — it currently lists killed turns in file order across all branches;
+  with `lib/session.mjs` it can say which are on the live branch and which are abandoned.
+- the tolerant reader and header-`cwd` session discovery that `pi-ctx` already has (its
+  `newest_session()` sorts by mtime without checking the header `cwd`, so a stray `.jsonl` in
+  the directory is a candidate).
+- the test suite, where today the only test is me using it.
+
+Semantics to preserve exactly: killed = assistant message with `stopReason` `"length"`,
+`"aborted"`, or `"error"`; thinking lives under the block's **`thinking`** key, not `text`
+(probing `text` reads it as empty, which is how it hides); list mode + dump mode by exact-or-unique-prefix id;
+exit 1 when there is nothing to dump. The AGENTS.md salvage protocol ("dump first, analyze
+second") is the documented use and should be the README's first example.
+
+## Milestones, each independently committable
+
+1. Rename `pi-ctx` → `pi-xray` on GitHub; `git mv` locally; update the fleet table
+   (`~/.claude/scripts/fleet-pull.sh`), the *Harness* entry in `~/.claude/CLAUDE.md`, the
+   symlink note in `~/.pi/agent/AGENTS.md`, and the README's clone/symlink lines. Push, then
+   `fleet-pull` on the other boxes and re-point their symlinks. **Exit:** `pi-ctx` gives an
+   identical readout on all three machines from the new path; `node --test` green on all three.
+2. Extract `lib/session.mjs` + `lib/context.mjs`; `bin/pi-ctx` becomes a thin renderer.
+   **Exit:** the existing 28 tests still pass, and a new test asserts `lib/session.mjs` and pi's
+   `getDefaultSessionDir`/`buildSessionPath` agree.
+3. Port `recover-thinking` → `bin/pi-thoughtreader`; delete the loose `koodit/recover-thinking`
+   once the symlink points into the repo; sweep docs for the old name (`grep -rn
+   recover-thinking ~/.pi ~/.claude ~/Documents`). **Exit:** on a real session with a killed
+   turn, byte-identical dump to the Python version, plus a branch column the Python version
+   cannot produce.
+4. Build `bin/pi-transcript`. **Exit:** the salvage test above, and `--context` agreeing with
+   `pi-ctx` about which round the reading comes from for the same session.
+
+## Open questions
+
+- **Final name for `recover-thinking`.** My recommendation: **`pi-thoughtreader`** (the user's
+  suggestion) — it is clear to a stranger, it is what the tool dumps, and it forms a coherent
+  pair with `pi-xray`: one sees inside, the other reads the mind back off a file. Alternates,
+  all defensible: `pi-ghosts` (what survives a dead turn — more exact, since it reads *only*
+  killed turns, but gothic), `pi-residue` (clinical, accurate), `pi-memento` (a preserved object
+  that reminds you of lost work). Deliberately rejected: `pi-salvage` — "salvage" is the
+  *extractor's* motivation, so putting it on this tool steals its headline word.
+- Does the `/ctx` **pi extension** (in-memory readout, no subprocess, sees the in-flight round)
+  live in this repo too? It reuses `lib/context.mjs` verbatim, so yes by the same coupling
+  argument — but it is a separate milestone, and pi extensions have their own packaging
+  (`docs/extensions.md`). Deferred item filed here, not built.
+- Electra: check `~/.pi/agent/bin/recover-thinking` exists when the laptop is back.

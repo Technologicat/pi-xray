@@ -204,6 +204,14 @@ Working, in daily use. Known limitations, all stated rather than papered over:
 - `≈ N rounds at median/round` is arithmetic on the last ten deltas, not a
   forecast; one screenshot-heavy round changes the picture.
 
+## Plans
+
+This repo is about to become **pi-xray**: the same readout plus two sibling tools that read the
+same session files — a killed-turn recovery tool and a transcript extractor (`--transcript` for
+salvaging a chat with tool output stripped, `--context` for what pi would actually send right
+now) — sharing one session-reading core. The design, the reasons, and the milestones are in
+[`briefs/pi-xray.md`](briefs/pi-xray.md); open items in [`DEFERRED.md`](DEFERRED.md).
+
 ## License
 
 [BSD 2-Clause](LICENSE.md).
