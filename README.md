@@ -34,10 +34,20 @@ git clone git@github.com:Technologicat/pi-ctx.git ~/Documents/koodit/pi-ctx
 ln -s ~/Documents/koodit/pi-ctx/pi-ctx.mjs ~/.pi/agent/bin/pi-ctx
 ```
 
-`~/.pi/agent/bin` is on `PATH`, so `pi-ctx` then works from any shell — including
-the ones pi's own shell tool runs, where it picks up `$PI_SESSION_FILE` and reads
-the session you are typing in. It reads, and never writes; see
-[Tests](#tests) for why that is a contract rather than a preference.
+Inside pi this needs no `PATH` edit: pi prepends its agent `bin/` directory to
+`PATH` for every shell command it runs (`utils/shell.js`, `getShellEnv`), so
+`pi-ctx` is available to the agent immediately — and it picks up
+`$PI_SESSION_FILE`, which names the session you are typing in.
+
+In a plain shell outside pi that directory is usually not on `PATH`, so either
+call it by path or add a symlink in a directory that is:
+
+```sh
+ln -s ~/Documents/koodit/pi-ctx/pi-ctx.mjs ~/.local/bin/pi-ctx
+```
+
+The tool reads, and never writes; see [Tests](#tests) for why that is a contract
+rather than a preference.
 
 Works with pi 1.7.x. It imports pi's accounting functions by path rather than
 reimplementing them, so a pi that moves those files shows up as a loud failure
