@@ -20,7 +20,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, readFileSync, rmSync, symlinkSync, chmodSync, mkdirSync } from "node:fs";
+import { mkdtempSync, writeFileSync, readFileSync, symlinkSync, chmodSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
@@ -28,7 +28,7 @@ import { fileURLToPath } from "node:url";
 const CLI = join(fileURLToPath(import.meta.url), "..", "pi-ctx.mjs");
 import {
   loadEntries, leafTips, branchOf, computeUsage, growthStats, breakdown,
-  compactionSettings, statusOf, sessionDirFor, contextWindowFromModelsJson, bar,
+  compactionSettings, statusOf, sessionDirFor, contextWindowFromModelsJson, bar, timeline,
 } from "./pi-ctx.mjs";
 
 // ---------------------------------------------------------------------------
@@ -538,4 +538,53 @@ test("CLI: an explicit --cwd outranks $PI_SESSION_FILE, which is this shell's se
     [CLI, "--agent-dir", agent, "--session", decoy.path, "--json"],
     { encoding: "utf8", env: { ...process.env, PI_SESSION_FILE: decoy.path } }));
   assert.equal(bare.tokens, 99_999);
+});
+
+test("the timeline numbers rounds across a compaction reset and flags the zero-usage round", () => {
+  // The timeline is the "what just happened" view: numbering counts every
+  // assistant round (a cancelled round happened, it just carries no
+  // measurement), while the delta series must not pretend the compaction reset
+  // was a 200k-token *drop* in the next round's growth.
+  const entries = [
+    header(), system("s1", null), user("u1", "s1"),
+    asst("a1", "u1", { total: 200_000, sec: 3 }),
+    compaction("c1", "a1", { tokensBefore: 200_000, summary: "s", firstKeptEntryId: "u1", sec: 4 }),
+    asst("a2", "c1", { total: 5_000, sec: 5 }),
+    asst("a3", "a2", { total: null, sec: 6, stop: "aborted" }),
+  ];
+  const ev = timeline(usage(pi, entries), pi.cp, 99);
+  const rounds = ev.filter((e) => e.kind === "round");
+  assert.deepEqual(rounds.map((r) => r.n), [1, 2, 3]);
+  assert.equal(rounds[0].delta, null, "first round has no predecessor");
+  assert.equal(rounds[1].delta, null, "post-compaction round is not compared to the pre-compaction total");
+  assert.equal(rounds[2].zero, true, "the aborted round is shown as zero usage, not hidden");
+  assert.equal(ev.filter((e) => e.kind === "compaction").length, 1);
+});
+
+test("CLI: --branches --json reports each tip's own branch, with no leakage between them", () => {
+  // Branching happens in place (/undo, tree navigation), so "the" context size
+  // is branch-relative; a table that mixed the tips would be worse than none.
+  const agent = mkdtempSync(join(tmpdir(), "pi-ctx-agent6-"));
+  writeFileSync(join(agent, "models.json"), JSON.stringify({
+    providers: {
+      testprov: { models: [{ id: "testmodel", contextWindow: 100_000 }] },
+      other: { models: [{ id: "small", contextWindow: 40_000 }] },
+    },
+  }));
+  const { path } = write("branchy.jsonl", [
+    header(), system("s1", null), user("u1", "s1"),
+    asst("a1", "u1", { total: 10_000 }),
+    asst("aA", "a1", { total: 20_000, sec: 10 }),
+    modelChange("m1", "a1", "other", "small", 11),
+    asst("aB", "m1", { total: 30_000, provider: "other", model: "small", sec: 12 }),
+  ]);
+  const j = JSON.parse(execFileSync(process.execPath,
+    [CLI, "--session", path, "--agent-dir", agent, "--branches", "--json"], { encoding: "utf8" }));
+  const byTip = Object.fromEntries(j.branches.map((b) => [b.tip, b]));
+  assert.deepEqual(Object.keys(byTip).sort(), ["aA", "aB"]);
+  assert.equal(byTip.aA.tokens, 20_000);
+  assert.equal(byTip.aB.tokens, 30_000);
+  assert.equal(byTip.aA.context_window, 100_000, "branch A never took the model change");
+  assert.equal(byTip.aB.context_window, 40_000, "branch B did, and its threshold follows");
+  assert.equal(byTip.aB.status, "OVER THRESHOLD", "30k against a 40k window minus 16k reserve");
 });

@@ -55,7 +55,14 @@
  *     is. `--branches` shows every tip so the tree is not hidden from you, and
  *     `--leaf ID` pins any entry as the tip.
  *   - A round in flight is invisible; the readout is as of the last round that
- *     finished writing. `idle` in the output says how long ago that was.
+ *     finished writing, and the output says how long ago that was
+ *     (`last round 16s ago`), which is also what distinguishes a pending
+ *     compaction from a wedged one.
+ *
+ * Session selection: the bare invocation reads $PI_SESSION_FILE (the session
+ * this shell belongs to); --cwd/--last/--all mean "that directory's sessions"
+ * and deliberately outrank the env var, since inside pi the env var would
+ * otherwise make --cwd a no-op.
  *
  * USAGE
  *   pi-ctx                          live session of the current directory
@@ -65,7 +72,7 @@
  *   pi-ctx --branches               one row per leaf tip of the session tree
  *   pi-ctx --history [N]            per-round timeline (default: last 15)
  *   pi-ctx --json                   machine-readable output
- *   pi-ctx --cwd DIR                resolve the session directory for another cwd
+ *   pi-ctx --cwd DIR                another cwd's sessions (outranks PI_SESSION_FILE)
  *   pi-ctx --agent-dir DIR          pi config dir (default $PI_CODING_AGENT_DIR, ~/.pi/agent)
  *   pi-ctx --leaf ID                treat ID as the tree tip (branch-relative readout)
  *
@@ -741,16 +748,23 @@ function renderText(ctx, opts) {
   return out.join("\n");
 }
 
-function renderHistory(ctx, limit) {
-  const rows = [];
-  rows.push(paint(`  ${"#".padStart(4)} ${"time".padEnd(8)} ${"tokens".padStart(9)} ${"delta".padStart(8)}  ${"stop".padEnd(9)} think  note`, "b"));
+/**
+ * The per-round timeline: one row per assistant round (plus the model/level
+ * changes and compactions that explain the jumps).
+ *
+ * Shared by the text renderer and --json so the two cannot disagree about which
+ * round was which. Round numbering counts assistant rounds on the branch,
+ * including the ones excluded from the token series — a cancelled round still
+ * happened, it just carries no measurement.
+ */
+function timeline(usage, cp, limit) {
   const events = [];
   let prev = null;
   let round = 0;
-  for (const e of ctx.usage.branch) {
+  for (const e of usage.branch) {
     if (e.type === "compaction") {
       events.push({ kind: "compaction", id: e.id, tokensBefore: e.tokensBefore, ts: Date.parse(e.timestamp) });
-      prev = null;
+      prev = null;   // the reset is real; do not report a huge negative delta
       continue;
     }
     if (e.type === "model_change") { events.push({ kind: "model", id: e.id, note: `${e.provider}/${e.modelId}`, ts: Date.parse(e.timestamp) }); continue; }
@@ -759,15 +773,21 @@ function renderHistory(ctx, limit) {
     const m = e.message;
     if (m?.role !== "assistant") continue;
     round++;
-    const t = m.usage ? ctx.piCp.calculateContextTokens(m.usage) : 0;
+    const t = m.usage ? cp.calculateContextTokens(m.usage) : 0;
     const delta = prev != null && t > 0 ? t - prev : null;
     events.push({
       kind: "round", id: e.id, n: round, tokens: t, delta, ts: m.timestamp,
-      stop: m.stopReason ?? "-", think: m.thinkingLevel ?? "-",
-      zero: t === 0,
+      stop: m.stopReason ?? "-", think: m.thinkingLevel ?? "-", zero: t === 0,
     });
     if (t > 0) prev = t;
   }
+  return events;
+}
+
+function renderHistory(ctx, limit) {
+  const rows = [];
+  rows.push(paint(`  ${"#".padStart(4)} ${"time".padEnd(8)} ${"tokens".padStart(9)} ${"delta".padStart(8)}  ${"stop".padEnd(9)} think  note`, "b"));
+  const events = timeline(ctx.usage, ctx.piCp, limit);
   const visible = events.slice(-limit);
   for (const ev of visible) {
     if (ev.kind === "compaction") {
@@ -950,6 +970,31 @@ async function main() {
       usage_round_id: usage.usageRoundId, model_changed_since_usage: staleModel,
       unparseable_lines: skipped.length,
     };
+    // The tabular views become arrays here rather than being dropped: --json is
+    // the mode a script uses, and a script asked for branches wants branches.
+    if (flags.branches) {
+      j.branches = [];
+      for (const tip of leafTips(entries)) {
+        const u = computeUsage(pi, entries, tip.id);
+        const meta = await modelMeta(dist, u.model?.provider, u.model?.modelId, agentDir);
+        const st = compactionSettings(agentDir, u.model ? `${u.model.provider}/${u.model.modelId}` : null);
+        const th = meta.contextWindow != null ? meta.contextWindow - st.reserveTokens : null;
+        j.branches.push({
+          tip: tip.id, tokens: u.tokens, usage_tokens: u.usageTokens, trailing_estimate: u.trailing,
+          context_window: meta.contextWindow, threshold: th,
+          pct_threshold: th ? (u.tokens / th) * 100 : null,
+          rounds: growthStats(pi, u).rounds,
+          compactions: u.branch.filter((e2) => e2.type === "compaction").length,
+          last_round_at: lastRoundAt(u),
+          status: statusOf(u.tokens, meta.contextWindow, st, {
+            lastRoundAt: lastRoundAt(u),
+            lastCompactionAt: u.branch.filter((e2) => e2.type === "compaction").at(-1)
+              ? Date.parse(u.branch.filter((e2) => e2.type === "compaction").at(-1).timestamp) : null,
+          }).label,
+        });
+      }
+    }
+    if (flags.history) j.timeline = timeline(usage, pi.cp, Number(flags.history));
     process.stdout.write(JSON.stringify(j, null, 2) + "\n");
     return 0;
   }
@@ -1016,6 +1061,6 @@ if (IS_MAIN) {
 
 export {
   loadEntries, leafTips, branchOf, computeUsage, growthStats, breakdown,
-  compactionSettings, statusOf, sessionDirFor, agentDirFrom, findPiDist,
+  compactionSettings, statusOf, sessionDirFor, agentDirFrom, findPiDist, timeline,
   contextWindowFromModelsJson, bar, fmt, pct, shortId,
 };

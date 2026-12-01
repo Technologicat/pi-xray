@@ -45,7 +45,7 @@ It reads, and never writes — safe to run against the session you are typing in
 | `pi-ctx --all` | one row per session of this directory |
 | `pi-ctx --branches` | one row per leaf tip of the session tree |
 | `pi-ctx --history [N]` | per-round timeline: tokens, delta, stop reason, level (default 15) |
-| `pi-ctx --json` | machine-readable (one object; `--all` emits NDJSON) |
+| `pi-ctx --json` | machine-readable (one object; `--all` emits NDJSON; `--branches`/`--history` add `branches`/`timeline` arrays) |
 | `--cwd DIR` | read another directory's sessions (outranks `$PI_SESSION_FILE`) |
 | `--agent-dir DIR` | pi config dir (default `$PI_CODING_AGENT_DIR`, `~/.pi/agent`) |
 | `--leaf ID` | read the branch ending at entry `ID` |
@@ -147,7 +147,7 @@ so a long session dies at the output limit rather than at the window.
 ## Tests
 
 ```sh
-node --test test.mjs        # 26 tests, ~2.8s
+node --test test.mjs        # 28 tests, ~3.2s
 ```
 
 The suite is the specification, not a safety net: each test states a rule the
