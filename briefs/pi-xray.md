@@ -1,8 +1,9 @@
 # pi-xray milestone — one repo for pi session forensics
 
 **Status:** design settled 2026-12-01 (decided in the session that built `pi-ctx`); build
-2026-12-02. **Milestones 1 and 2 done 2026-12-02**; the tool names below reflect the decision
-made that day (`pi-salvage`, not `pi-thoughtreader`).
+2026-12-02. **Milestones 1–4 done 2026-12-02/03** — the repo now holds `pi-ctx`, `pi-salvage` and
+`pi-transcript` over one `lib/`. Tool names reflect the decision of 2026-12-02 (`pi-salvage`,
+not `pi-thoughtreader`).
 
 ## The decision
 
@@ -152,8 +153,23 @@ second") is the documented use and should be the README's first example.
    recover-thinking ~/.pi ~/.claude ~/Documents`). **Exit:** on a real session with a killed
    turn, byte-identical dump to the Python version, plus a branch column the Python version
    cannot produce.
-4. Build `bin/pi-transcript`. **Exit:** the cold-reader test above, and `--context` agreeing with
-   `pi-ctx` about which round the reading comes from for the same session.
+4. **Done 2026-12-03.** `bin/pi-transcript` — transcript + `--context`, the budget ladder, range
+   scoping (`--turns`, `--since`), 51 tests. `--context` agrees with `pi-ctx` on tokens *and*
+   `usage_round_id` (measured `217 119` / `3d20c17e` on a 26 MB session), pinned by a test.
+   - **The cold-reader criterion, amended with the user's agreement 2026-12-03.** The fixed
+     "~150 k renders under 20 k whole" was a guess at *small enough*, not a property of the corpus:
+     compression is bounded by what the session says (Shannon), and of nine real sessions at
+     106 k–173 k context, three fit 20 k fully degraded while the rest land at 24 k–40 k — the
+     worst being 60% prompt-and-reply prose with ~500 reply blocks already under their caps.
+     **Now: whole session → 4–7× smaller, always self-reporting what it did; any budget → reachable
+     by a declared range.** The same 173 k session at `--turns 80` renders at 19 971 and fits.
+   - **Never dropping a turn is a feature, agreed explicitly.** The floor is the recent exchange
+     (last 5 prompts, last 3 replies) kept whole; below that the document reports `OVER` and names
+     the range options rather than producing something that looks like the session.
+   - Biggest measured lever: argument **payload** keys (`content|newText|oldText|text|data|body|patch`)
+     collapse to `<N chars>` — 156 k → 97 k tokens on the 26 MB session, every path kept.
+   - `--thinking` defaults to **off**: the out-loud content is the gist. A killed round prints a
+     `⚠` line pointing at `pi-salvage` so the pointer survives the absence.
 
 ## Open questions
 

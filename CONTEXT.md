@@ -22,32 +22,17 @@ and in list mode every legacy line is a literal prefix of ours. 41 tests, 0 skip
   disagreement this repo exists to prevent.
 - `bin/` created; `pi-ctx.mjs` moved to `bin/pi-ctx.mjs`; symlinks retargeted on all three machines.
 
-**Milestone 4 is implemented and tested, not yet documented or installed** — `bin/pi-transcript`,
-51 tests green. Two modes: transcript (default) and `--context` (pi's own projection), a budget
-ladder, and range scoping (`--turns N`, `--since WHEN`).
+**Milestone 4 is done** — `bin/pi-transcript` (transcript + `--context`), 51 tests, installed on
+maia and pleione, documented in the README and marked in the brief. The cold-reader criterion was
+**amended with the user's agreement 2026-12-03**: compression is data-dependent, so the claim is
+4–7× on the whole session (self-reporting) and any budget reachable by a declared range — not a
+fixed 20 k for a 150 k session. Never dropping a turn is a feature the user endorsed explicitly;
+thinking defaults to off.
 
-*Agreement half of the exit test: met.* On a 26 MB session `--context` reports `used 217 119
-tokens [provider usage of the last round] · anchor round 3d20c17e` — identical to `pi-ctx
---json`'s `tokens` and `usage_round_id`, and pinned by a test.
-
-*Cold-reader half: the criterion needs amending, and the numbers are the argument.* The brief
-says a ~150k-token session should render under 20k **as a whole**. Measured on nine sessions of
-106k–173k context: three fit 20k fully degraded; the rest land at 24k–40k. The breakdown of the
-worst (37k render of a 173k session) says why: 60% of what is left is prompt and reply prose
-(174 prompts, ~500 reply blocks, already under their truncation caps), 36% is 520 tool-call
-lines. Reaching 20k would need deleting turns or cutting every block to a line — i.e. the 20k
-figure was a guess at "small enough", not a property of the corpus.
-
-So the tool fits a **range** as well as a budget, and that is what the workflow actually wants:
-the same 173k session at `--turns 80` renders at 19 971 and fits, with every prompt, reply and
-call of that range present. Proposed amended criterion: **whole session → 4–7× smaller, always
-saying what it did; any budget → reachable by a named range the document declares.** Needs a yes
-from the user; the code already implements it either way.
-
-**Remaining for milestone 4:** README section; mark milestone 4 in `briefs/pi-xray.md` with the
-numbers above; install symlink on maia + pleione (and electra when it's back); optionally one
-cold-reader round-trip check by a second model (the qualitative clause the mechanical test can
-only approximate).
+**What is left in the milestone:** electra only (`git pull` + the three symlinks + remove the loose
+`recover-thinking`), and one optional cold-reader round-trip by a second model — the qualitative
+clause the mechanical test only approximates. Beyond that, the repo's open questions are in the
+brief (the `/ctx` extension being the live one).
 
 **Fleet state as of now:** `electra` was unreachable during this milestone (no route to host), so it
 still has the *old* layout: a dangling `~/.pi/agent/bin/pi-ctx` symlink pointing at the pre-`bin/`

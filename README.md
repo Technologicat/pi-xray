@@ -8,7 +8,8 @@ silently.
 - **`pi-ctx`** — built. The context-usage readout, documented below.
 - **`pi-salvage`** — built. Dump the thinking (and text) of turns pi killed mid-output.
   Ported from a Python original kept in `tools/legacy/`, and byte-identical to it on the dump.
-- **`pi-transcript`** — planned. Render a session as a compact transcript, or as a context pack.
+- **`pi-transcript`** — built. Render a session as a chat (transcript), or as the context pack pi
+  would send right now (`--context`).
 
 Repo and CLI names are deliberately different: the repo is `pi-xray`, the commands stay literal
 about what they do, so the installed name on `PATH` remains `pi-ctx`.
@@ -310,6 +311,82 @@ becoming weaker than the milestone claims.
 Unlike `pi-ctx`, **this tool imports nothing from pi** — reading a session is not the same job
 as counting tokens — so a pi upgrade that moves the accounting modules cannot break recovery.
 
+## `pi-transcript` — the session as a chat you can hand to another model
+
+A session is mostly tool output the model read once. This renders the **argument** — every
+user prompt, every assistant text block, every tool call by name with its arguments — and
+shrinks or drops what only mattered at the moment of execution, so a 150 k-token working
+session fits somewhere it can be discussed.
+
+```
+$ pi-transcript --turns 20 --budget 12000
+# transcript of ~/.pi/agent/sessions/--home-…/2026-12-01T…jsonl
+# session 01a231ee · cwd ~/proj · 2026-12-01 14:07 → 2026-12-02 23:47 · 1 235 entries, 1 tip
+# tools=summary results=none args=40 thinking=none summaries=1200
+# range: last 20 of 30 user turns — other turns exist in the session
+# fits the 12 000-token budget by: tool results dropped, argument values capped at 80 chars, …
+## 21:14:02 user
+Let's try the guarded corner.
+### 21:14:19 assistant · gufo/flash-next
+    thinking=medium · stop=toolUse
+The guard is the cheapest thing that could kill the reversal, so start there.
+  → bash({"command":"node --test tests/ropeGates.test.js 2>&1 | tail -20"}) ×3
+```
+
+| | |
+|---|---|
+| `pi-transcript` | transcript of the live branch |
+| `--context` | what pi would send *now*, via pi's own `buildSessionProjection` |
+| `--budget N` | degrade until it fits, and print which steps it took |
+| `--turns N` · `--since WHEN` | render a range: N user turns, `2026-11-26`, or `-6h` |
+| `--tools summary\|none\|full` | tool calls (default `summary`: one line each) |
+| `--results head:200\|none\|full` | tool output |
+| `--thinking off\|head:400\|full` | thinking — **off by default**, the out-loud text is the gist |
+| `--args 240\|full`, `--user N`, `--text N`, `--summaries head:1200\|none\|full` | the truncation caps |
+| `--all` · `--leaf ID` · `--branches` · `-o FILE` | every session of the directory · a branch · trunk once then each tip · write to a file |
+
+### It never drops a turn
+
+`--budget` walks a fixed ladder and says which rungs it used: tool results → thinking →
+argument values → repeated identical calls collapsed (`×3`) → prose by **age tier** (the last
+five prompts and three replies kept whole, the middle at 600–800 chars, the far past sketched
+at 200). Nothing is elided wholesale, because a transcript that drops turns is an abstract with
+an unnamed author, and the difference is invisible to a reader who wasn't there.
+
+The recent exchange kept whole is the **floor**. Below it the document says
+`OVER budget: 2 728 vs 900 even fully degraded — narrow the range` rather than quietly
+producing something that looks like the session. Same honesty for explicit knobs: ask for
+`--results full` and the ladder keeps your results and reports the over-shoot; a silent override
+would be worse than doing nothing.
+
+### The lever that mattered: argument payloads
+
+`write({path, content})` carries one identifier and one body. For a chat about the session the
+body is the least informative byte in the record — the file is on disk, and the assistant text
+already explains why it changed. Collapsing `content|newText|oldText|text|data|body|patch` to
+`<4 128 chars>` took a 26 MB session's fully-degraded render from **156 k to 97 k tokens** while
+keeping every operation and every path. `--args full` is the verbatim escape hatch.
+
+### Ranges, not just budgets
+
+Compression is data-dependent — it is bounded by what the session actually says — so "render any
+session under 20 k" was never a property of the corpus, and measured whole-session renders say so:
+of nine sessions at 106 k–173 k context, three fit 20 k fully degraded, the rest land at 24 k–40 k
+(the worst is 60% prompt-and-reply prose with ~500 reply blocks already under their caps).
+
+What closes the gap is scoping rather than abrasion: the same 173 k session at `--turns 80` renders
+at **19 971 and fits**, with every prompt, reply and call of that range intact. So the tool's claim is
+**4–7× on the whole session, self-reporting what it did; any budget reachable by a declared range the
+document names.**
+
+### `--context` is the working set, and says which one
+
+Transcript mode is the file's record, including work pi's context has already forgotten.
+`--context` is what pi would send now — pi's own projection, compaction-truncated and
+branch-correct — and it reports the same numbers `pi-ctx` does (`used 217 119 tokens … anchor round
+3d20c17e` on the session above), because a readout and an extractor that disagree about which round
+is *now* would be indistinguishable from a weird session. A test pins the agreement.
+
 ## Tests
 
 `node --test` — no dependencies, no network, and nothing read from `~/.pi/agent` except pi's
@@ -359,9 +436,9 @@ Working, in daily use. Known limitations, all stated rather than papered over:
 
 ## Plans
 
-Milestones 1–3 of `briefs/pi-xray.md` are done — the rename, the library split, and
-`pi-salvage`. What remains is `pi-transcript` (milestone 4) and the open questions at the end
-of the brief. Current state lives in `CONTEXT.md`, open items in `DEFERRED.md`.
+Milestones 1–4 of `briefs/pi-xray.md` are done: the rename, the library split, `pi-salvage`, and
+`pi-transcript`. What remains is the open questions at the end of the brief. Current state lives in
+`CONTEXT.md`, open items in `DEFERRED.md`.
 
 This repo is about to become **pi-xray**: the same readout plus two sibling tools that read the
 same session files — a killed-turn recovery tool and a transcript extractor (`--transcript` for
