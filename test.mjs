@@ -915,3 +915,189 @@ test("pi-ctx and pi-salvage read the same session — the coupling the lib extra
   assert.match(salv.out, new RegExp(`session: ${file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\n`));
   assert.equal(readout.session, file, "the two tools picked different files");
 });
+
+// ---------------------------------------------------------------------------
+// 13. pi-transcript (milestone 4 of briefs/pi-xray.md)
+// ---------------------------------------------------------------------------
+
+const TRANSCRIPT = join(fileURLToPath(import.meta.url), "..", "bin", "pi-transcript.mjs");
+
+/**
+ * A session with enough prose to force the ladder, and markers to prove what survived.
+ *
+ * The markers are the test: the tool's claim is that it shrinks a session without losing
+ * the argument, so every prompt and every reply carries a token that must still be present
+ * after degradation. Padding is what makes the budget bite — without it the ladder never
+ * fires and the test would pass on a tool that dropped things.
+ */
+function transcriptFixture(rounds = 8, pad = 300) {
+  const e = [header(), system("s1", null)];
+  let parent = "s1";
+  for (let i = 1; i <= rounds; i++) {
+    const u = `u${i}`;
+    e.push(user(u, parent, `PROMPT-${i} keep me\n${"filler ".repeat(pad)}`, 10 + i * 3));
+    e.push(asst(`a${i}`, u, {
+      total: 900 * i, sec: 10 + i * 3 + 1, stop: "toolUse",
+      text: `REPLY-${i} keep me too\n${"prose ".repeat(pad)}`,
+      thinking: `THINK-${i} private\n${"musing ".repeat(pad)}`,
+    }));
+    parent = `a${i}`;
+  }
+  return write("t.jsonl", e).path;
+}
+
+test("the budget is honored, and the document says which steps it took", () => {
+  const path = transcriptFixture();
+  const full = runCli(TRANSCRIPT, ["--session", path]);
+  assert.equal(full.code, 0, full.err);
+  // 6 000 is above the fixture's floor and below its full size; the floor is the recent
+  // exchange (last 5 prompts, last 3 replies) kept whole, which the ladder will not cut —
+  // that is the design, and the next test pins what happens when a budget asks for less.
+  const small = runCli(TRANSCRIPT, ["--session", path, "--budget", "6000"]);
+  assert.equal(small.code, 0, small.err);
+  assert.match(small.out, /^# fits the 6 000-token budget by: .+$/m, "no honest fit note");
+  assert.ok(small.out.length < full.out.length, "degraded render is not smaller");
+  // The note is the contract: the size it states must be the size of what it printed, and
+  // must respect the budget it claims to fit. A tool that shrank the document and said
+  // something else about how much it shrank would be worse than one that did nothing.
+  const stated = Number(/render ≈ ([\d ]+) tokens/.exec(small.out)[1].replace(/\D/g, ""));
+  assert.ok(stated <= 6000, `the note claims ${stated} tokens for a 6 000 budget`);
+});
+
+test("there is a floor below which the ladder will not go, and it says so", () => {
+  // The floor is the recent exchange kept whole: five prompts and three replies, verbatim.
+  // Cutting into that would mean deleting the part a reader needs to know what the session
+  // concluded, so the ladder stops and says OVER instead — the honest output is a note
+  // naming the range options, not a document that quietly stopped being the session.
+  const path = transcriptFixture();
+  const r = runCli(TRANSCRIPT, ["--session", path, "--budget", "600"]);
+  assert.match(r.out, /^# OVER budget: .* vs 600 even fully degraded/m);
+  assert.match(r.out, /shorter range|--leaf/);
+  for (let i = 1; i <= 8; i++) assert.ok(r.out.includes(`PROMPT-${i} keep me`), `prompt ${i} dropped`);
+});
+
+test("degradation truncates the argument, it never deletes it", () => {
+  // The cold-reader clause of the acceptance test, mechanically: every user prompt and
+  // every assistant text block must still be in the document after the ladder has run —
+  // and every tool-call name. What may vanish is tool *output* and thinking.
+  const path = transcriptFixture();
+  const r = runCli(TRANSCRIPT, ["--session", path, "--budget", "4000"]);
+  assert.equal(r.code, 0, r.err);
+  for (let i = 1; i <= 8; i++) {
+    assert.ok(r.out.includes(`PROMPT-${i} keep me`), `prompt ${i} lost its opening line`);
+    assert.ok(r.out.includes(`REPLY-${i} keep me too`), `reply ${i} lost its opening line`);
+  }
+  assert.ok(r.out.includes("→ bash("), "no tool-call names survived");
+  assert.match(r.out, /thinking=none/, "thinking should have been dropped by the ladder");
+});
+
+test("an explicit knob is never overridden — the document says it does not fit instead", () => {
+  // The alternative is a document that looks like the session and isn't, which is the one
+  // failure mode a summarising tool must not have.
+  const path = transcriptFixture();
+  const r = runCli(TRANSCRIPT, ["--session", path, "--thinking", "full", "--budget", "2000"]);
+  assert.match(r.out, /^# OVER budget: .* vs 2 000 even fully degraded/m);
+  assert.match(r.out, /--thinking kept as asked/);
+  assert.match(r.out, /thinking=full\*/, "the * marker should show it was set explicitly");
+});
+
+test("payload elision keeps the identifier and sizes the body", () => {
+  // write({path, content}) is the case that made the difference between a readable
+  // transcript and none: the path is the fact, the content is the file.
+  const e = [header(), system("s1", null), user("u1", "s1", "write it", 2), {
+    type: "message", id: "a1", parentId: "u1", timestamp: iso(3),
+    message: {
+      role: "assistant", provider: "testprov", model: "testmodel", thinkingLevel: "off",
+      usage: { input: 1, output: 1, cacheRead: 298, cacheWrite: 0, totalTokens: 300 },
+      stopReason: "toolUse", timestamp: T0 + 3000,
+      content: [{ type: "toolCall", id: "c1", name: "write",
+        arguments: { path: "/tmp/target.md", content: "x".repeat(5000) } }],
+    },
+  }];
+  const path = write("w.jsonl", e).path;
+  const r = runCli(TRANSCRIPT, ["--session", path]);
+  assert.match(r.out, /→ write\(\{"path":"\/tmp\/target\.md","content":"<5 000 chars>"\}\)/);
+  const full = runCli(TRANSCRIPT, ["--session", path, "--args", "full"]);
+  assert.ok(full.out.includes("x".repeat(200)), "--args full should be verbatim");
+});
+
+test("repeated identical tool calls collapse to one line with ×N", async () => {
+  // Unit-level, so the ladder isn't part of the assertion: three identical calls are one
+  // fact. Different arguments must NOT collapse — that would be a lie about the session.
+  const call = (id, parent, sec, cmd) => ({
+    type: "message", id, parentId: parent, timestamp: iso(sec),
+    message: {
+      role: "assistant", provider: "p", model: "m", thinkingLevel: "off",
+      usage: { input: 1, output: 1, cacheRead: 298, cacheWrite: 0, totalTokens: 300 },
+      stopReason: "toolUse", timestamp: T0 + sec * 1000,
+      content: [{ type: "toolCall", id: id + "c", name: "bash", arguments: { command: cmd } }],
+    },
+  });
+  const entries = [header(), system("s1", null), user("u1", "s1", "go", 2)];
+  let p = "u1";
+  for (const [i, cmd] of ["ls -l", "ls -l", "ls -l", "ls -la"].entries()) {
+    const id = `a${i}`;
+    entries.push(call(id, p, 3 + i, cmd));
+    p = id;
+  }
+  const { renderBranch } = await import("./bin/pi-transcript.mjs");
+  const knobs = { tools: "summary", results: 0, args: 240, thinking: 0, summaries: 0, user: Infinity, text: Infinity };
+  const opts = { knobs, state: { dedup: true }, userLimit: () => Infinity, textLimit: () => Infinity };
+  const out = renderBranch(entries, opts, { on: null });
+  const calls = out.split("\n").filter((l) => l.startsWith("  → "));
+  assert.equal(calls.length, 2, `expected two distinct call lines, got:\n${calls.join("\n")}`);
+  assert.ok(calls.some((l) => /×3$/.test(l)), "three identical calls should read ×3");
+  assert.ok(calls.some((l) => l.includes("ls -la") && !/×/.test(l)), "a different command must stand alone");
+});
+
+test("--turns gives a range, and the document says which range it is", () => {
+  const path = transcriptFixture();
+  const r = runCli(TRANSCRIPT, ["--session", path, "--turns", "3"]);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /^# range: last 3 of 8 user turns — other turns exist in the session$/m);
+  assert.ok(!r.out.includes("PROMPT-1 keep me"), "the cut-off past should be gone");
+  assert.ok(r.out.includes("PROMPT-8 keep me"), "the recent turns must be present");
+});
+
+test("--since filters by time; a range holding nothing is a wrong request", () => {
+  const path = transcriptFixture();
+  // The fixture's turns run from T0+30s in 3s steps; ask for the last half of them.
+  const mid = new Date(T0 + 8 * 3 * 1000 + 12 * 1000).toISOString().slice(0, 19);
+  const r = runCli(TRANSCRIPT, ["--session", path, "--since", mid]);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /^# range: since /m);
+  const future = runCli(TRANSCRIPT, ["--session", path, "--since", "2099-01-01"]);
+  assert.equal(future.code, 2, "an empty range should be refused, not rendered as an empty document");
+  assert.match(future.err, /--since 2099-01-01/);
+  assert.equal(runCli(TRANSCRIPT, ["--session", path, "--since", "notadate"]).code, 2);
+  assert.equal(runCli(TRANSCRIPT, ["--session", path, "--turns", "x"]).code, 2);
+});
+
+test("a large render survives the pipe (process.exit truncates stdout)", () => {
+  // stdout to a pipe is asynchronous: exiting the process discards whatever is still
+  // buffered, and a document truncated in the middle with exit status 0 is silent data
+  // loss. The 64 KiB boundary is where Node starts buffering, so render well past it and
+  // compare against the same document written to a file.
+  const path = transcriptFixture(12, 4000);
+  const outFile = join(tmpdir(), `pi-transcript-${Date.now()}.md`);
+  const w = runCli(TRANSCRIPT, ["--session", path, "-o", outFile]);
+  assert.equal(w.code, 0, w.err);
+  const viaFile = readFileSync(outFile, "utf8");
+  const viaPipe = runCli(TRANSCRIPT, ["--session", path]).out;
+  assert.ok(viaFile.length > 64 * 1024, `fixture too small to test the pipe (${viaFile.length})`);
+  assert.equal(viaPipe.length, viaFile.length, "the piped render came up short — check exit handling");
+});
+
+test("--context reports the same anchor round and token count as pi-ctx", () => {
+  // The two tools must not describe different rounds as "now". This is the coupling the
+  // brief calls the reason for one repo, pinned on the shared lib.
+  const path = transcriptFixture();
+  const t = runCli(TRANSCRIPT, ["--session", path, "--context"]);
+  assert.equal(t.code, 0, t.err);
+  const j = JSON.parse(execFileSync(process.execPath, [CLI, "--session", path, "--json"],
+    { encoding: "utf8" }));
+  const used = Number(/# used ([\d ]+) tokens/.exec(t.out)[1].replace(/\D/g, ""));
+  const anchor = /anchor round ([0-9a-f-]+)/.exec(t.out)[1];
+  assert.equal(used, j.tokens, "the two tools disagree about how full the context is");
+  assert.equal(anchor, j.usage_round_id, "the two tools disagree about which round that reading is");
+});
