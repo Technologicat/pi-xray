@@ -98,14 +98,14 @@ import { join, resolve } from "node:path";
 // the other tools in this repo (pi-salvage, pi-transcript) without dragging a
 // renderer, a color table, or an argument parser along with them.
 import {
-  findPiDist, agentDirFrom, sessionDirFor, sessionFiles,
+  findPiDist, agentDirFrom, sessionDirFor, sessionFiles, pickSessionPath,
   loadEntries, leafTips, branchOf, headerId, realpathOr,
-} from "./lib/session.mjs";
+} from "../lib/session.mjs";
 import {
   COMPACTION_DEFAULTS, compactionSettings, computeUsage, growthStats, breakdown,
   contextWindowFromModelsJson, modelMeta, statusOf, lastRoundAt,
-} from "./lib/context.mjs";
-import { fmt, pct, bar, relTime, clockTime, shortId } from "./lib/format.mjs";
+} from "../lib/context.mjs";
+import { fmt, pct, bar, relTime, clockTime, shortId } from "../lib/format.mjs";
 
 // ============================================================================
 // Locating the pi package
@@ -441,26 +441,17 @@ async function main() {
   };
 
   // ---- pick the session file -------------------------------------------------
-  // Precedence: --session > (live session of this shell, but only for the bare
-  // invocation) > newest session of the target directory.
-  let sessionPath = null;
-  if (flags.session) {
-    sessionPath = resolve(flags.session);
-    if (!existsSync(sessionPath)) fail(2, `no such session file: ${sessionPath}`);
-  } else if (!flags.cwd && !flags.last && !flags.all
-      && process.env.PI_SESSION_FILE && existsSync(process.env.PI_SESSION_FILE)) {
-    // Only the bare invocation takes the live session of this shell. An explicit
-    // --cwd/--last/--all means "look at that directory's sessions", and inside
-    // pi the env var points at the session you are typing in — so if it won,
-    // --cwd would silently do nothing exactly where it is typed most.
-    sessionPath = process.env.PI_SESSION_FILE;
-  }
-  if (!sessionPath) {
-    const dir = sessionDirFor(cwd, agentDir);
-    const files = sessionFiles(dir);
-    if (!files.length) fail(1, `no session files in ${dir}\n(try --cwd DIR, or --session FILE)`);
-    sessionPath = files[0];
-  }
+  // The rule lives in lib/session.mjs now, because pi-salvage needs the same answer:
+  // a readout and a salvage tool describing different round sets is the one internal
+  // disagreement a forensics suite cannot afford. See pickSessionPath for the
+  // precedence, and for why `honorEnv` goes off the moment the caller says where to
+  // look (--cwd/--last/--all mean "that directory's sessions", while inside pi the
+  // env var names the session you are typing in).
+  const sessionPath = pickSessionPath({
+    session: flags.session, cwd, agentDir,
+    honorEnv: !flags.cwd && !flags.last && !flags.all,
+  });
+
   const { entries, skipped } = loadEntries(sessionPath);
   if (!entries.length) fail(1, `${sessionPath} has no parseable entries`);
 
@@ -633,7 +624,7 @@ async function main() {
 // ============================================================================
 //
 // Guarded so the test suite can import the pure parts (loadEntries,
-// computeUsage, statusOf, …) without running a readout. `node pi-ctx.mjs` still
+// computeUsage, statusOf, …) without running a readout. `node bin/pi-ctx.mjs` still
 // just works: import.meta.url then matches the CLI's own resolved path.
 import { fileURLToPath } from "node:url";
 const IS_MAIN = !!process.argv[1]
@@ -663,7 +654,8 @@ if (IS_MAIN) {
 // the whole point of having a surface at all.
 export {
   // reading and discovery
-  loadEntries, leafTips, branchOf, sessionDirFor, agentDirFrom, findPiDist, headerId,
+  loadEntries, leafTips, branchOf, sessionDirFor, pickSessionPath,
+  agentDirFrom, findPiDist, headerId,
   // the accounting
   computeUsage, growthStats, breakdown, compactionSettings, statusOf,
   contextWindowFromModelsJson, lastRoundAt, COMPACTION_DEFAULTS,

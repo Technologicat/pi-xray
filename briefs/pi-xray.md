@@ -34,13 +34,19 @@ coupling. Taste agrees, as a second and weaker vote.
 pi-xray/
   lib/session.mjs     discovery, tolerant read, branch/tip walk, pi-dist locate + import
   lib/context.mjs     the token accounting currently in pi-ctx.mjs (imports pi's own functions)
-  bin/pi-ctx          readout (existing tool, unrenamed — it is what people type)
+  bin/pi-ctx.mjs      readout (existing tool, unrenamed — `pi-ctx` is what people type)
   bin/pi-salvage              recover-thinking, ported (§ port)
   bin/pi-transcript      history / context extractor (§ extractor)
-  test/               node:test, one suite; fidelity tests assert agreement with pi's functions
+  test.mjs            one suite at the root, where `node --test` finds it without config
+  tools/legacy/       the Python original of pi-salvage, kept pristine as the golden reference
   DEFERRED.md         open items travel with this code
   README.md           tool table, one section per tool
 ```
+
+Entry points keep the `.mjs` extension: without a `package.json` carrying `"type":
+"module"`, Node reads an extensionless file as CommonJS and the top-level `import` is a
+syntax error at exec time. The name a human types comes from the *symlink*
+(`~/.pi/agent/bin/pi-ctx` → `bin/pi-ctx.mjs`), so the extension is invisible in use.
 
 `bin/` here means "entry points", not a PATH directory: the install is a symlink per tool into
 `~/.pi/agent/bin`, which pi itself prepends to `PATH` for every shell it spawns
@@ -131,6 +137,12 @@ second") is the documented use and should be the README's first example.
         encoded path while the readout looked elsewhere, and the symptom is indistinguishable
         from "this directory has no sessions". Renamed to `PI_CTX_SESSION_DIR`, with a test
         asserting both halves: ours wins for us, and pi is unaffected.
+        - *Later the same day, renamed again to `PI_XRAY_SESSION_DIR`.* The first rename fixed a
+          false claim about **pi**; the second fixed a false claim about **reach** — `pi-salvage`
+          honors the same variable, so a name carrying one CLI's name misdescribed the library.
+          Two renames in two days is the smell to look for; the cause is that the scope genuinely
+          changed between them, not that the first naming was careless. No users to break, and no
+          compatibility shim: a day-old knob in a public repo is cheaper to rename than to alias.
      2. `cwd` was encoded raw. pi resolves it first, so `/home/u/proj/` (trailing separator,
         or `~`, or `file://`, or a relative path) encoded to a directory that does not exist.
         Same silent "empty" symptom. Now mirrored through a `resolveLikePi` and pinned over

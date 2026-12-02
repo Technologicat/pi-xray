@@ -47,7 +47,7 @@ Node ≥ 20 (whatever pi runs on). One file, no dependencies.
 
 ```sh
 git clone git@github.com:Technologicat/pi-xray.git ~/Documents/koodit/pi-xray
-ln -s ~/Documents/koodit/pi-xray/pi-ctx.mjs ~/.pi/agent/bin/pi-ctx
+ln -s ~/Documents/koodit/pi-xray/bin/pi-ctx.mjs ~/.pi/agent/bin/pi-ctx
 ```
 
 Inside pi this needs no `PATH` edit: pi prepends its agent `bin/` directory to
@@ -59,7 +59,7 @@ In a plain shell outside pi that directory is usually not on `PATH`, so either
 call it by path or add a symlink in a directory that is:
 
 ```sh
-ln -s ~/Documents/koodit/pi-xray/pi-ctx.mjs ~/.local/bin/pi-ctx
+ln -s ~/Documents/koodit/pi-xray/bin/pi-ctx.mjs ~/.local/bin/pi-ctx
 ```
 
 The tool reads, and never writes; see [Tests](#tests) for why that is a contract
@@ -120,7 +120,7 @@ compaction entry after it, which is the wedge the next section is about.
 
 ## Layout
 
-`pi-ctx.mjs` is the CLI: argument parsing, the renderers, and the only place that
+`bin/pi-ctx.mjs` is the CLI: argument parsing, the renderers, and the only place that
 exits the process. The parts worth importing live beside it.
 
 | module | holds | never holds |
@@ -177,7 +177,8 @@ Three consequences of reading a file rather than living memory, all deliberate:
 - **Session selection**: the bare invocation reads `$PI_SESSION_FILE` (the
   session you are typing in); `--cwd`, `--last` and `--all` mean "that
   directory's sessions" and deliberately outrank the env var.
-- **`$PI_CTX_SESSION_DIR`** overrides the session directory outright. The prefix is
+- **`$PI_XRAY_SESSION_DIR`** overrides the session directory outright, for every tool in
+  this repo (it lives in the shared reader, not in one CLI). The prefix is
   the point: **pi defines no session-directory variable** (pi 1.7.0 has none; it has
   `PI_CODING_AGENT_DIR`, which is the config dir). An override named as though pi
   honored it would have pi writing to one place while this tool read another — and

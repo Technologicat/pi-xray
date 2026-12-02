@@ -25,11 +25,11 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-const CLI = join(fileURLToPath(import.meta.url), "..", "pi-ctx.mjs");
+const CLI = join(fileURLToPath(import.meta.url), "..", "bin", "pi-ctx.mjs");
 import {
   loadEntries, leafTips, branchOf, computeUsage, growthStats, breakdown,
   compactionSettings, statusOf, sessionDirFor, contextWindowFromModelsJson, bar, timeline,
-} from "./pi-ctx.mjs";
+} from "./bin/pi-ctx.mjs";
 
 // ---------------------------------------------------------------------------
 // pi internals under mirror (the same imports the tool uses)
@@ -482,7 +482,7 @@ test("CLI: a mid-session model change is flagged, and the window is the current 
     modelChange("m1", "a1", "other", "small", 9),
   ]);
   const j = JSON.parse(execFileSync(process.execPath,
-    ["pi-ctx.mjs", "--session", path, "--agent-dir", agent, "--json"], { encoding: "utf8" }));
+    [CLI, "--session", path, "--agent-dir", agent, "--json"], { encoding: "utf8" }));
   assert.equal(j.model, "other/small", "the window shown is the model in use now");
   assert.equal(j.context_window, 50_000);
   assert.equal(j.tokens, 88_000, "but the reading is still the last round the provider measured");
@@ -491,7 +491,7 @@ test("CLI: a mid-session model change is flagged, and the window is the current 
 });
 
 test("installed as a symlink on PATH, it still runs (and does not exit silently)", () => {
-  // The documented install is `ln -s pi-ctx.mjs ~/.pi/agent/bin/pi-ctx`. Node
+  // The documented install is `ln -s bin/pi-ctx.mjs ~/.pi/agent/bin/pi-ctx`. Node
   // resolves that symlink before setting import.meta.url, so a naive main-entry
   // check makes the installed tool print nothing and exit 0. That failure is
   // silent *and* successful-looking, which is the worst pairing available, so it
@@ -633,23 +633,23 @@ test("lib/session.mjs agrees with pi about the session directory, on hostile cwd
   }
 });
 
-test("PI_CTX_SESSION_DIR is ours, not pi's — and the prefix is the whole point", () => {
+test("PI_XRAY_SESSION_DIR is ours, not pi's — and the prefix is the whole point", () => {
   // pi 1.7.0 defines no session-directory variable at all (its dist/ contains no such
   // string; PI_CODING_AGENT_DIR is the agent dir, not the session dir). The earlier
   // name here implied a precedence pi does not implement, and the failure mode of
   // that is the nasty kind: pi keeps writing to the encoded path while this tool
   // reads elsewhere, and the readout says "no sessions" about a directory full of
   // them. Both halves asserted, so a rename back to a pi-shaped name fails here.
-  const prev = process.env.PI_CTX_SESSION_DIR;
-  process.env.PI_CTX_SESSION_DIR = "/tmp/somewhere-else";
+  const prev = process.env.PI_XRAY_SESSION_DIR;
+  process.env.PI_XRAY_SESSION_DIR = "/tmp/somewhere-else";
   try {
     assert.equal(libSession.sessionDirFor("/home/someone/x", "/tmp/agent"), "/tmp/somewhere-else");
     assert.notEqual(libSession.sessionDirFor("/home/someone/x", "/tmp/agent"),
       pi.sm.getDefaultSessionDir("/home/someone/x", "/tmp/agent"),
       "pi honors a variable it does not define — or ours stopped being ours");
   } finally {
-    if (prev === undefined) delete process.env.PI_CTX_SESSION_DIR;
-    else process.env.PI_CTX_SESSION_DIR = prev;
+    if (prev === undefined) delete process.env.PI_XRAY_SESSION_DIR;
+    else process.env.PI_XRAY_SESSION_DIR = prev;
   }
 });
 
