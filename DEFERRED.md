@@ -7,10 +7,13 @@ Designs live in `briefs/`; this file holds pointers and everything not yet thoug
 
 ## Open
 
-### Build the milestone: three tools, one core — 1 of 4 done
+### Build the milestone: three tools, one core — 2 of 4 done
 **[`briefs/pi-xray.md`](briefs/pi-xray.md)** — design settled 2026-12-01; building 2026-12-02.
-**Done:** rename `pi-ctx` → `pi-xray` (GitHub, fleet table, docs, symlinks).
-**Remaining:** extract `lib/session.mjs` + `lib/context.mjs` (28 tests must stay green); port
+**Done:** rename `pi-ctx` → `pi-xray` (GitHub, fleet table, docs, symlinks); the library split
+(`lib/session.mjs`, `lib/context.mjs`, `lib/format.mjs`) — 33 tests, byte-identical output, and two
+pre-existing defects found by the new tests (a session-dir env var pi never defined; `cwd` encoded
+raw). Full notes in the brief.
+**Remaining:** port
 `recover-thinking` → `bin/pi-salvage` (unversioned today); build `pi-transcript` (the cold-reader
 path: session logs small enough to discuss in another frontend). Exit tests per milestone in the
 brief.
@@ -48,6 +51,12 @@ not a rewrite.
   actually matters (long agentic turns), or when `/ctx` beats a shell round trip enough to pay
   for another entry point. Belongs in this repo by the same coupling argument as everything else
   here; pi packaging is a separate question (`docs/packages.md`).
+
+### `pi-transcript` should reuse the reader, not re-read
+Milestone 2 made `lib/session.mjs` importable on purpose: the extractor wants the tolerant JSONL
+reader, the tree walk and the same branch inference `pi-ctx` uses, so the three tools cannot disagree
+about which rounds happened. If that milestone starts re-implementing any of it, the split has
+failed and the fact is worth saying out loud.
 
 ### `recover-thinking` is unversioned until milestone 3 lands
 Two copies on maia (`~/.pi/agent/bin/` and a loose `~/Documents/koodit/recover-thinking`,

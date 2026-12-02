@@ -1,7 +1,7 @@
 # pi-xray milestone — one repo for pi session forensics
 
 **Status:** design settled 2026-12-01 (decided in the session that built `pi-ctx`); build
-2026-12-02. **Milestone 1 (rename) done 2026-12-02**; the tool names below reflect the decision
+2026-12-02. **Milestones 1 and 2 done 2026-12-02**; the tool names below reflect the decision
 made that day (`pi-salvage`, not `pi-thoughtreader`).
 
 ## The decision
@@ -111,9 +111,30 @@ second") is the documented use and should be the README's first example.
    symlink note in `~/.pi/agent/AGENTS.md`, and the README's clone/symlink lines. Push, then
    `fleet-pull` on the other boxes and re-point their symlinks. **Exit:** `pi-ctx` gives an
    identical readout on all three machines from the new path; `node --test` green on all three.
-2. Extract `lib/session.mjs` + `lib/context.mjs`; `bin/pi-ctx` becomes a thin renderer.
-   **Exit:** the existing 28 tests still pass, and a new test asserts `lib/session.mjs` and pi's
-   `getDefaultSessionDir`/`buildSessionPath` agree.
+2. **Done 2026-12-02.** Extracted `lib/session.mjs` + `lib/context.mjs` + `lib/format.mjs`;
+   `pi-ctx.mjs` is the CLI (parse, render, exit). **Exit:** 28 tests still pass (now 33), and
+   `lib/session.mjs` is asserted against pi's `getDefaultSessionDir` over the cwds that humans
+   actually type — see the findings below, two of which that test is what caught.
+   - Output is byte-identical to the pre-split tool on the same session file, across the
+     default, `--json`, `--branches --json`, `--history` and `--all` paths. That check is the
+     one worth repeating by hand after any future reshuffle: `node /tmp/old.mjs --session F`
+     versus the new one, `diff` clean.
+   - **A third module appeared.** The brief said two; `statusOf` (accounting) needs
+     `durationSince` (display), and importing a formatter from the CLI would have pointed an
+     arrow the wrong way. So `lib/format.mjs` is a leaf, and a test asserts it stays one.
+   - **`buildSessionPath` is not an export of pi 1.7.0** (`core/session-manager.js` exports
+     `getDefaultSessionDir` and the projection/context builders). Recorded so the next reader
+     does not go hunting for it; the pinning target is `getDefaultSessionDir`.
+   - **Two defects the new tests caught, both pre-existing:**
+     1. The reader honored `PI_CODING_AGENT_SESSION_DIR` — **a variable pi does not define**
+        (no such string anywhere in pi 1.7.0's `dist/`). Setting it would have pi write to the
+        encoded path while the readout looked elsewhere, and the symptom is indistinguishable
+        from "this directory has no sessions". Renamed to `PI_CTX_SESSION_DIR`, with a test
+        asserting both halves: ours wins for us, and pi is unaffected.
+     2. `cwd` was encoded raw. pi resolves it first, so `/home/u/proj/` (trailing separator,
+        or `~`, or `file://`, or a relative path) encoded to a directory that does not exist.
+        Same silent "empty" symptom. Now mirrored through a `resolveLikePi` and pinned over
+        all five forms.
 3. Port `recover-thinking` → `bin/pi-salvage`; delete the loose `koodit/recover-thinking`
    once the symlink points into the repo; sweep docs for the old name (`grep -rn
    recover-thinking ~/.pi ~/.claude ~/Documents`). **Exit:** on a real session with a killed

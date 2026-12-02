@@ -118,6 +118,27 @@ The `UNKNOWN` rows are sessions that name a model since dropped from
 guessing. The `OVER THRESHOLD` one had gone quiet for four days with no
 compaction entry after it, which is the wedge the next section is about.
 
+## Layout
+
+`pi-ctx.mjs` is the CLI: argument parsing, the renderers, and the only place that
+exits the process. The parts worth importing live beside it.
+
+| module | holds | never holds |
+|---|---|---|
+| `lib/session.mjs` | finding pi, the session-directory encoding, the tolerant JSONL reader, the tree walk | rendering; `process.exit` (it throws an `Error` with `exitCode` instead) |
+| `lib/context.mjs` | the token accounting, imported from pi; the compaction threshold; model metadata; `statusOf` | the CLI; any guess at a number pi already computes |
+| `lib/format.mjs` | number groups, bars, relative time | any knowledge of sessions (it is a leaf) |
+
+The arrows go one way — **no library imports the CLI** — and a test pins that, in the
+same way it pins the encoding: the reason for the split is that `pi-salvage` and
+`pi-transcript` import the reader and the accounting without acquiring a color table
+and an argument parser. A library that reaches back "for just one helper" turns three
+tools back into three copies of the same code.
+
+Tests import through `pi-ctx.mjs`'s re-exports (the public surface), so moving a
+function between modules is a refactor rather than a breaking change; the library
+surface itself is asserted separately.
+
 ## Why the number is pi's number
 
 A readout that disagrees with the harness is a readout you learn to ignore, so
@@ -156,6 +177,22 @@ Three consequences of reading a file rather than living memory, all deliberate:
 - **Session selection**: the bare invocation reads `$PI_SESSION_FILE` (the
   session you are typing in); `--cwd`, `--last` and `--all` mean "that
   directory's sessions" and deliberately outrank the env var.
+- **`$PI_CTX_SESSION_DIR`** overrides the session directory outright. The prefix is
+  the point: **pi defines no session-directory variable** (pi 1.7.0 has none; it has
+  `PI_CODING_AGENT_DIR`, which is the config dir). An override named as though pi
+  honored it would have pi writing to one place while this tool read another — and
+  that failure looks exactly like "no sessions here", on a directory full of them.
+  Ours says whose behavior it changes, which is the difference between an override
+  and a lie. Use it for tests, CI, and reading an archived session tree.
+- **`cwd` is normalized before it is encoded**, the way pi normalizes it: tilde
+  expansion, `file://`, relative-to-`$PWD`, trailing separators. Skipping this does
+  not crash — it encodes a directory that does not exist and reports a session full
+  of rounds as empty. A test compares the encoding with pi's own function over all
+  of those forms.
+- **Reading never creates the session directory.** pi's `getDefaultSessionDir()`
+  mkdirs, because pi owns the store; a second reader with that habit leaves a
+  directory behind for every cwd it is ever pointed at, turning "there are no
+  sessions here" into an empty directory that looks like it always existed.
 - **The live leaf is the last entry in file order**, which is how pi infers it on
   resume. If you navigated the tree backwards and stopped without writing, that
   tip is not where pi's cursor is — `--branches` shows every tip, `--leaf` pins

@@ -2,6 +2,14 @@
 /**
  * pi-ctx — context-usage readout for a pi session.
  *
+ * LAYOUT
+ *   This file is the CLI: argument parsing, the renderers, and the only place
+ *   allowed to exit the process. The parts worth reusing live beside it —
+ *   `lib/session.mjs` (find pi, read the JSONL tolerantly, walk the session tree),
+ *   `lib/context.mjs` (the token accounting, imported from pi itself), and
+ *   `lib/format.mjs` (display primitives, a leaf). Tests import through this
+ *   module's re-exports at the bottom, which is also the public surface.
+ *
  * WHAT IT ANSWERS
  *   "How full is my context right now, how fast is it filling, what is filling
  *   it, and how many rounds until pi decides to compact?"
@@ -80,9 +88,24 @@
  * 2 = usage error (bad flag, unreadable file, pi install not found).
  */
 
-import { readdirSync, readFileSync, existsSync, statSync, realpathSync } from "node:fs";
-import { join, dirname, resolve } from "node:path";
-import { homedir } from "node:os";
+// Kept to what the CLI itself still touches after the split: it looks for files
+// and formats paths, it no longer reads a session or walks a home directory.
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
+
+// The three libraries this CLI is a thin shell over. The direction is deliberate:
+// lib/ never imports this file, so the accounting and the reader can be reused by
+// the other tools in this repo (pi-salvage, pi-transcript) without dragging a
+// renderer, a color table, or an argument parser along with them.
+import {
+  findPiDist, agentDirFrom, sessionDirFor, sessionFiles,
+  loadEntries, leafTips, branchOf, headerId, realpathOr,
+} from "./lib/session.mjs";
+import {
+  COMPACTION_DEFAULTS, compactionSettings, computeUsage, growthStats, breakdown,
+  contextWindowFromModelsJson, modelMeta, statusOf, lastRoundAt,
+} from "./lib/context.mjs";
+import { fmt, pct, bar, relTime, clockTime, shortId } from "./lib/format.mjs";
 
 // ============================================================================
 // Locating the pi package
@@ -98,139 +121,13 @@ import { homedir } from "node:os";
 // The package name is kept as a constant because a rename would mean pi's
 // internals moved, and that is a hard failure this tool should name, not paper over.
 
-const PI_PACKAGE = "@earendil-works/pi-coding-agent";
-
-function findPiDist() {
-  const candidates = [];
-  const push = (dir) => dir && candidates.push(join(dir, "node_modules", PI_PACKAGE));
-
-  if (process.env.PI_MANAGED_INSTALL_ROOT) push(process.env.PI_MANAGED_INSTALL_ROOT);
-
-  const agentInstall = join(homedir(), ".pi", "agent", "install");
-  const currentFile = join(agentInstall, "current-version");
-  if (existsSync(currentFile)) {
-    const version = readFileSync(currentFile, "utf8").split("\n")[0].trim();
-    if (version) push(join(agentInstall, "releases", version));
-  }
-  if (existsSync(join(agentInstall, "releases"))) {
-    const newest = readdirSync(join(agentInstall, "releases")).sort().at(-1);
-    if (newest) push(join(agentInstall, "releases", newest));
-  }
-  // npm-global / pnpm / any layout: realpath the `pi` binary and walk up until a
-  // node_modules/@earendil-works/pi-coding-agent appears beside an ancestor.
-  const whichPi = (() => {
-    try {
-      // No child_process import for a single `which`: PATH scan is 6 lines and
-      // keeps this script dependency-free and instant.
-      const exe = process.env.PATH?.split(":").find((d) => {
-        try { return existsSync(join(d, "pi")); } catch { return false; }
-      });
-      return exe ? join(exe, "pi") : null;
-    } catch { return null; }
-  })();
-  if (whichPi) {
-    let dir = dirname(whichPi);
-    for (let i = 0; i < 8; i++) {
-      push(dir);
-      const parent = dirname(dir);
-      if (parent === dir) break;
-      dir = parent;
-    }
-  }
-
-  for (const pkg of candidates) {
-    const dist = join(pkg, "dist");
-    if (existsSync(join(dist, "core", "session-manager.js"))) {
-      return { dist, version: readPackageVersion(pkg) };
-    }
-  }
-  fail(2, `Could not find the pi package (${PI_PACKAGE}).\n`
-    + `Looked in:\n${candidates.map((c) => `  ${c}`).join("\n")}\n`
-    + `If pi is installed elsewhere, set PI_MANAGED_INSTALL_ROOT to its install root.`);
-}
-
-function readPackageVersion(pkgDir) {
-  try {
-    return JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8")).version ?? "unknown";
-  } catch {
-    return "unknown";
-  }
-}
-
 // ============================================================================
 // Session file discovery (same encoding pi uses: cwd -> --path-with-dashes--)
 // ============================================================================
 
-function agentDirFrom(flags) {
-  return flags["agent-dir"]
-    ?? process.env.PI_CODING_AGENT_DIR
-    ?? join(homedir(), ".pi", "agent");
-}
-
-function sessionDirFor(cwd, agentDir) {
-  if (process.env.PI_CODING_AGENT_SESSION_DIR) return resolve(process.env.PI_CODING_AGENT_SESSION_DIR);
-  // pi: `--${resolvePath(cwd).replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`
-  const safe = `--${cwd.replace(/^[/\\]+/, "").replace(/[/\\:]/g, "-")}--`;
-  return join(agentDir, "sessions", safe);
-}
-
-function sessionFiles(dir) {
-  if (!existsSync(dir)) return [];
-  return readdirSync(dir)
-    .filter((f) => f.endsWith(".jsonl"))
-    .map((f) => join(dir, f))
-    .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs); // newest first
-}
-
 // ============================================================================
 // Reading a session file (read-only, tolerant)
 // ============================================================================
-
-/**
- * Parse a session .jsonl without touching it.
- *
- * Unparseable lines are skipped, not fatal: a round mid-write leaves a partial
- * final line, and a crash can strand one anywhere. Skipping is also what makes
- * it safe to run this against the session you are typing in.
- */
-function loadEntries(path) {
-  const entries = [];
-  const skipped = [];
-  const text = readFileSync(path, "utf8");
-  text.split("\n").forEach((line, i) => {
-    if (!line.trim()) return;
-    try {
-      entries.push(JSON.parse(line));
-    } catch {
-      skipped.push(i + 1);
-    }
-  });
-  return { entries, skipped };
-}
-
-/** Every entry that has no children — the tips of the session tree. */
-function leafTips(entries) {
-  const parents = new Set();
-  for (const e of entries) if (e.parentId) parents.add(e.parentId);
-  // File order is append order, so the last entry of each branch is its tip;
-  // keep first-seen order stable and newest-last for predictable output.
-  return entries.filter((e) => e.type !== "session" && !parents.has(e.id));
-}
-
-/** Entries on the root..tip path for a given tip (the "branch"). */
-function branchOf(entries, leafId) {
-  const byId = new Map(entries.filter((e) => e.id).map((e) => [e.id, e]));
-  let leaf = leafId ? byId.get(leafId) : entries.at(-1);
-  if (!leaf) return [];
-  if (leaf.type === "session") leaf = entries.filter((e) => e.type !== "session").at(-1);
-  const path = [];
-  let cur = leaf;
-  while (cur) {
-    path.push(cur);
-    cur = cur.parentId ? byId.get(cur.parentId) : undefined;
-  }
-  return path.reverse();
-}
 
 // ============================================================================
 // Settings: the compaction threshold parameters
@@ -244,108 +141,9 @@ function branchOf(entries, leafId) {
 // and it is a *lower* threshold, not extra room. Defaults: reserve 16384,
 // keepRecent 20000, enabled true (core/settings-defaults.js).
 
-const COMPACTION_DEFAULTS = { enabled: true, reserveTokens: 16384, keepRecentTokens: 20000 };
-
-function compactionSettings(agentDir, modelKey) {
-  let settings = {};
-  try {
-    settings = JSON.parse(readFileSync(join(agentDir, "settings.json"), "utf8"));
-  } catch {
-    // No settings file (or a hand-edit that broke it): pi's defaults apply.
-  }
-  const c = settings.compaction ?? {};
-  const override = modelKey ? (c.modelOverrides?.[modelKey] ?? {}) : {};
-  const pick = (field) => {
-    for (const v of [override[field], c[field], COMPACTION_DEFAULTS[field]]) {
-      if (typeof v === "number" && Number.isSafeInteger(v) && v >= 0) return v;
-    }
-    return COMPACTION_DEFAULTS[field];
-  };
-  return {
-    enabled: c.enabled ?? COMPACTION_DEFAULTS.enabled,
-    reserveTokens: pick("reserveTokens"),
-    keepRecentTokens: pick("keepRecentTokens"),
-    overriden: modelKey ? Object.hasOwn(c.modelOverrides ?? {}, modelKey) : false,
-  };
-}
-
 // ============================================================================
 // The computation
 // ============================================================================
-
-/**
- * pi's contextTokens for one branch, via the same cascade agent-session.js uses.
- *
- * Returns the number plus provenance, because a readout that cannot say how it
- * got its number is not debuggable when it and pi disagree.
- */
-function computeUsage(pi, entries, leafId) {
-  const projection = pi.sm.buildSessionProjection(entries, leafId, undefined);
-  const messages = projection.messages;
-  // buildContextEntries()/buildSessionPath() default the leaf to the last entry
-  // in file order; pass undefined for that, an explicit id to pin a branch.
-  const branch = branchOf(entries, leafId);
-
-  const lastUsage = pi.cp.getLastAssistantUsage(entriesOn(projection, branch));
-  const direct = lastUsage ? pi.cp.calculateContextTokens(lastUsage) : 0;
-  const hasContextEdits = projection.entries.some((e) => e.sourceEntry.type === "context_edit");
-
-  let estimate;
-  let source;
-  if (hasContextEdits) {
-    estimate = pi.cp.estimateProjectedContextTokens(projection, branch);
-    source = "projection (context edits invalidate provider usage)";
-  } else if (!lastUsage || direct === 0) {
-    // pi's error path: persistent provider errors and all-zero-usage responses
-    // carry no usable total, so estimate from message sizes.
-    estimate = pi.cp.estimateContextTokens(messages);
-    source = "message-size estimate (no valid provider usage on this branch)";
-  } else {
-    estimate = pi.cp.estimateContextTokens(messages);
-    source = "provider usage of the last round";
-  }
-
-  // The trailing estimate is what landed after the usage-bearing message. For a
-  // quiet session it is 0; mid-round it is the un-counted tool output.
-  const trailing = estimate.trailingTokens ?? 0;
-  const tokens = estimate.tokens;
-
-  // Which round produced the usage, for display and for the staleness note.
-  const usageMsg = estimate.lastUsageIndex != null ? messages[estimate.lastUsageIndex] : null;
-  // Messages carry no id; find the entry that held it (identity first, timestamp
-  // as a fallback for the projection paths that rebuild the message object).
-  const usageEntry = usageMsg
-    ? (branch.find((e) => e.type === "message" && e.message === usageMsg)
-       ?? branch.find((e) => e.type === "message" && e.message?.timestamp === usageMsg.timestamp))
-    : null;
-
-  return {
-    tokens,
-    usageTokens: estimate.usageTokens ?? 0,
-    trailing,
-    direct,
-    source,
-    hasContextEdits,
-    messages,
-    projection,
-    branch,
-    model: projection.model,
-    thinkingLevel: projection.thinkingLevel,
-    usageRound: usageMsg && usageMsg.role === "assistant" ? usageMsg : null,
-    usageRoundId: usageEntry?.id ?? null,
-  };
-}
-
-/**
- * Entries that carry the context messages, in projection order.
- *
- * getLastAssistantUsage() walks *entries*; the projection holds one wrapper per
- * source entry, so handing it the projected entries keeps the search on the
- * active branch instead of wandering into abandoned ones.
- */
-function entriesOn(projection, branch) {
-  return projection?.entries?.length ? projection.entries.map((e) => e.sourceEntry) : branch;
-}
 
 // ============================================================================
 // Growth: how fast is this session filling?
@@ -356,37 +154,6 @@ function entriesOn(projection, branch) {
 // doubles a mean and tells you nothing about the next round. Compactions show up
 // as a large negative delta; they are dropped from the median but the round
 // count is kept honest.
-
-function growthStats(pi, usage) {
-  const series = [];
-  for (const e of usage.branch) {
-    if (e.type !== "message") continue;
-    const m = e.message;
-    if (m?.role !== "assistant") continue;
-    if (m.stopReason === "aborted" || m.stopReason === "error") continue;
-    const t = pi.cp.calculateContextTokens(m.usage) || 0;
-    if (t > 0) series.push({ id: e.id, tokens: t, timestamp: m.timestamp, stopReason: m.stopReason });
-  }
-  const deltas = [];
-  for (let i = 1; i < series.length; i++) {
-    const d = series[i].tokens - series[i - 1].tokens;
-    if (d > 0) deltas.push(d);
-  }
-  const recent = deltas.slice(-10);
-  const median = recent.length ? medianOf(recent) : 0;
-  return {
-    rounds: series.length,
-    medianDelta: median,
-    samples: recent.length,
-    headroomRounds: median > 0 ? Math.floor((usage.headroom ?? 0) / median) : null,
-  };
-}
-
-function medianOf(xs) {
-  const s = [...xs].sort((a, b) => a - b);
-  const mid = s.length >> 1;
-  return s.length % 2 ? s[mid] : Math.round((s[mid - 1] + s[mid]) / 2);
-}
 
 // ============================================================================
 // Where the context goes
@@ -403,123 +170,18 @@ function medianOf(xs) {
 // because "thinking is 12% of my window" is actionable ("lower the reasoning
 // level") in a way that "assistant is 20%" is not.
 
-function breakdown(messages) {
-  const cats = {
-    system: 0, user: 0, "assistant text": 0, "assistant thinking": 0,
-    "tool calls": 0, "tool results": 0, summary: 0, other: 0,
-  };
-  for (const m of messages) {
-    if (m.role === "assistant") {
-      let text = 0, thinking = 0, calls = 0;
-      for (const b of m.content ?? []) {
-        if (!b || typeof b !== "object") continue;
-        if (b.type === "text") text += b.text?.length ?? 0;
-        else if (b.type === "thinking") thinking += (b.thinking ?? b.text ?? "").length;
-        else if (b.type === "toolCall" || b.type === "tool_use") {
-          calls += (b.name?.length ?? 0) + safeJson(b.arguments ?? b.input).length;
-        }
-      }
-      cats["assistant text"] += Math.ceil(text / 4);
-      cats["assistant thinking"] += Math.ceil(thinking / 4);
-      cats["tool calls"] += Math.ceil(calls / 4);
-      continue;
-    }
-    if (m.role === "compactionSummary" || m.role === "branchSummary") {
-      cats.summary += Math.ceil((m.summary?.length ?? 0) / 4);
-      continue;
-    }
-    const t = estimateTokensLocal(m);
-    if (m.role === "system") cats.system += t;
-    else if (m.role === "user") cats.user += t;
-    else if (m.role === "toolResult") cats["tool results"] += t;
-    else cats.other += t;
-  }
-  const total = Object.values(cats).reduce((a, b) => a + b, 0);
-  return { cats, total };
-}
-
-/**
- * Local copy of pi's estimateTokens for the non-assistant roles.
- *
- * Kept local rather than imported because the import surface for this tool is
- * deliberately narrow: pi's version switches on assistant message shapes that
- * we already handled above, and re-deriving the ~15 lines we need (content
- * chars / 4, images = 4800) costs less than coupling to a function whose
- * assistant branch we ignore. Divergence risk is confined to image sizing.
- */
-function estimateTokensLocal(m) {
-  const EST_IMAGE = 4800;
-  let chars = 0;
-  const content = m.content;
-  if (typeof content === "string") chars = content.length;
-  else if (Array.isArray(content)) {
-    for (const b of content) {
-      if (!b || typeof b !== "object") continue;
-      if (b.type === "text") chars += b.text?.length ?? 0;
-      else if (b.type === "image") chars += EST_IMAGE;
-    }
-  }
-  if (m.role === "system") {
-    // pi counts sections (preamble, tools, rules, cwd, skills…) and the JSON of
-    // any tools added mid-session; that is where the system prompt's bulk lives.
-    if (m.sections) for (const s of Object.values(m.sections)) if (s) chars += String(s).length;
-    if (m.toolsAdded) chars += safeJson(m.toolsAdded).length;
-  }
-  if (m.role === "toolResult" && m.content == null) return 0;
-  return Math.ceil(chars / 4);
-}
-
-function safeJson(v) {
-  try { return JSON.stringify(v) ?? ""; } catch { return ""; }
-}
-
 // ============================================================================
-// Helpers shared by renderers
+// Exiting
 // ============================================================================
+//
+// `fail` lives here and nowhere else. A library that ends the process cannot hand
+// a decision back to a caller who might still have another candidate to try, so
+// lib/session.mjs throws an Error carrying `exitCode` and this function is the one
+// place that actually leaves — see the catch on the entry point below.
 
 function fail(code, msg) {
   process.stderr.write(`pi-ctx: ${msg}\n`);
   process.exit(code);
-}
-
-const fmt = (n) => (n == null ? "?" : n.toLocaleString("en-US").replace(/,/g, " "));
-const pct = (n) => (n == null ? "?" : `${n.toFixed(1)}%`);
-
-function bar(fraction, width = 30) {
-  const f = Math.max(0, Math.min(1, fraction ?? 0));
-  const filled = Math.round(f * width);
-  return "█".repeat(filled) + "░".repeat(width - filled);
-}
-
-/** Like relTime() but without the trailing "ago", for "idle for …" phrasings. */
-function durationSince(ms) {
-  return relTime(ms).replace(/ ago$/, "");
-}
-
-function relTime(ms) {
-  if (ms == null) return "?";
-  const s = Math.max(0, (Date.now() - ms) / 1000);
-  if (s < 60) return `${Math.round(s)}s ago`;
-  if (s < 3600) return `${Math.round(s / 60)}m ago`;
-  if (s < 86400) return `${(s / 3600).toFixed(1)}h ago`;
-  return `${(s / 86400).toFixed(1)}d ago`;
-}
-
-/** Session id from the header record (the file name carries it too, but the
- * header is the authoritative copy and survives a rename). */
-function headerId(path, entries) {
-  const h = entries.find((e) => e.type === "session");
-  return h?.id ?? path.split("/").pop().split("_").pop()?.replace(".jsonl", "") ?? null;
-}
-
-/** First 8 hex chars of a session/entry id — enough to name, short enough to align. */
-function shortId(id) {
-  return id ? String(id).slice(0, 8) + "…" : "?";
-}
-
-function clockTime(ms) {
-  if (!ms) return "-";
-  return new Date(ms).toISOString().slice(11, 19);
 }
 
 // ============================================================================
@@ -533,40 +195,6 @@ function clockTime(ms) {
 // fall back to reading models.json directly — right answer for custom
 // providers, which is where the interesting windows live anyway.
 
-function contextWindowFromModelsJson(provider, modelId, agentDir) {
-  const dir = agentDir ?? process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent");
-  try {
-    const cfg = JSON.parse(readFileSync(join(dir, "models.json"), "utf8"));
-    const m = cfg.providers?.[provider]?.models?.find((x) => x.id === modelId);
-    if (m) return { contextWindow: m.contextWindow ?? null, maxTokens: m.maxTokens ?? null };
-  } catch { /* no models.json, or it is not ours to read */ }
-  return { contextWindow: null, maxTokens: null };
-}
-
-// The ModelRuntime instance is worth reusing across --all / --branches rows.
-let _runtimePromise = null;
-async function sharedRuntime(piDist, agentDir) {
-  if (!_runtimePromise) {
-    _runtimePromise = import(join(piDist, "core/model-runtime.js"))
-      .then(({ ModelRuntime }) => ModelRuntime.create({ allowModelNetwork: false, modelsPath: join(agentDir, "models.json") }))
-      .catch(() => null);
-  }
-  return _runtimePromise;
-}
-
-/** window/maxTokens for provider+modelId, using the shared runtime if available. */
-async function modelMeta(piDist, provider, modelId, agentDir) {
-  const rt = await sharedRuntime(piDist, agentDir);
-  if (rt) {
-    try {
-      const m = rt.getModel(provider, modelId);
-      if (m) return { contextWindow: m.contextWindow ?? null, maxTokens: m.maxTokens ?? null, via: "ModelRuntime" };
-    } catch { /* fall through */ }
-  }
-  const f = contextWindowFromModelsJson(provider, modelId, agentDir);
-  return { ...f, via: f.contextWindow ? "models.json" : "not found" };
-}
-
 // ============================================================================
 // Status
 // ============================================================================
@@ -575,35 +203,6 @@ async function modelMeta(piDist, provider, modelId, agentDir) {
 // NEAR is a display-only band (5% of the window below the trigger) so a long
 // agentic turn gets one warning rather than going from "fine" to "compacting"
 // between two glances at the footer.
-
-function statusOf(tokens, window, settings, extra = {}) {
-  if (!settings.enabled) return { label: "AUTO-COMPACTION OFF", tone: "warn",
-    note: "settings.compaction.enabled is false; nothing will compact itself" };
-  if (window == null) return { label: "UNKNOWN", tone: "warn", note: "model context window not found" };
-  const threshold = window - settings.reserveTokens;
-  if (tokens > threshold) {
-    // A failed compaction appends nothing to the session file — no `compaction`
-    // entry, no retry. So "over the threshold" plus "no compaction entry written
-    // after the round that crossed it" is the forensic signature of a wedged
-    // session (the summary ran out of output tokens: re-emitting the previous
-    // summary plus the new slice plus thinking blew the 16 384 output cap).
-    // Every compaction we can see predates the last round, so the pass either
-    // never ran or ran and failed; if the session has also gone quiet, it is not
-    // "pending", it is stuck.
-    const crossed = extra.lastCompactionAt != null && extra.lastCompactionAt > extra.lastRoundAt;
-    const idleMs = extra.lastRoundAt ? Date.now() - extra.lastRoundAt : 0;
-    if (!crossed && idleMs > 5 * 60 * 1000) {
-      return { label: "STUCK", tone: "bad",
-        note: `over the threshold with no compaction entry after it, and idle for ${durationSince(extra.lastRoundAt)}`
-          + " — a failed compaction appends nothing; revive it with /compact plus a size cap (e.g. ≤6k tokens)" };
-    }
-    return { label: "OVER THRESHOLD", tone: "bad",
-      note: "pi compacts on its next check — /compact now, on your terms, with a size cap" };
-  }
-  if (tokens > threshold - 0.05 * window) return { label: "NEAR", tone: "warn",
-    note: "hand `/compact` a size cap before the automatic pass does it for you" };
-  return { label: "OK", tone: "ok", note: "" };
-}
 
 // ============================================================================
 // Argument parsing
@@ -1029,12 +628,6 @@ async function main() {
   return 0;
 }
 
-/** Timestamp of the last completed round on the branch (for staleness). */
-function lastRoundAt(usage) {
-  const m = usage.usageRound;
-  return m?.timestamp ?? null;
-}
-
 // ============================================================================
 // Module entry point
 // ============================================================================
@@ -1043,24 +636,38 @@ function lastRoundAt(usage) {
 // computeUsage, statusOf, …) without running a readout. `node pi-ctx.mjs` still
 // just works: import.meta.url then matches the CLI's own resolved path.
 import { fileURLToPath } from "node:url";
-// Compare *realpaths*. Node resolves the symlink before it sets import.meta.url,
-// so the naive `import.meta.url === pathToFileURL(argv[1])` test is false when
-// the tool is installed the intended way — a symlink at ~/.pi/agent/bin/pi-ctx
-// pointing here — and the tool would then exit 0 having printed nothing. A
-// readout that says nothing and claims success is the worst possible failure,
-// so this comparison is realpath-on-both-sides and pinned by a test.
-const realpathOr = (p) => { try { return realpathSync(p); } catch { return p; } };
 const IS_MAIN = !!process.argv[1]
   && realpathOr(fileURLToPath(import.meta.url)) === realpathOr(process.argv[1]);
 if (IS_MAIN) {
   main().then((code) => process.exit(code ?? 0)).catch((err) => {
+    // A library error with a chosen exit code (pi-not-found, say) is a diagnosed
+    // condition: print its message, not its stack — the stack names no file the
+    // user can open, and burying the remedy under it is how a clean failure turns
+    // into a support question. Anything else is our bug, and gets the stack.
+    if (err?.exitCode) {
+      process.stderr.write(`pi-ctx: ${err.message}\n`);
+      process.exit(err.exitCode);
+    }
     process.stderr.write(`pi-ctx: ${err?.stack ?? err}\n`);
     process.exit(1);
   });
 }
 
+// ============================================================================
+// Public surface
+// ============================================================================
+//
+// The names this tool has always exported, in the same shape, now re-exported from
+// wherever they live. Tests import through here rather than reaching into lib/ so
+// that a move between modules is a refactor and not a breaking change — which is
+// the whole point of having a surface at all.
 export {
-  loadEntries, leafTips, branchOf, computeUsage, growthStats, breakdown,
-  compactionSettings, statusOf, sessionDirFor, agentDirFrom, findPiDist, timeline,
-  contextWindowFromModelsJson, bar, fmt, pct, shortId,
+  // reading and discovery
+  loadEntries, leafTips, branchOf, sessionDirFor, agentDirFrom, findPiDist, headerId,
+  // the accounting
+  computeUsage, growthStats, breakdown, compactionSettings, statusOf,
+  contextWindowFromModelsJson, lastRoundAt, COMPACTION_DEFAULTS,
+  // display
+  timeline, bar, fmt, pct, shortId,
 };
+

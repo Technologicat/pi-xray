@@ -5,13 +5,17 @@ Design lives in `briefs/`, not-now work in `DEFERRED.md`, durable rules in `~/.p
 
 ## Right now (2026-12-02)
 
-**Milestone 1 of `briefs/pi-xray.md` is done and pushed** (`e72bb85`): the repo is `pi-xray` on
-GitHub and on all three machines; the CLI is still `pi-ctx`. Exit test met — `node --test` 28/28 on
-maia, pleione and electra, and a real readout on each from the new path.
+**Milestones 1 and 2 of `briefs/pi-xray.md` are done** (rename; then the library split into
+`lib/session.mjs`, `lib/context.mjs`, `lib/format.mjs`). 33 tests pass; output is byte-identical to
+the pre-split tool across every mode.
 
-**Next: milestone 2** — extract `lib/session.mjs` + `lib/context.mjs`, turn `pi-ctx.mjs` into a thin
-renderer. The 28 existing tests are the gate; add one pinning agreement with pi's
-`getDefaultSessionDir`/`buildSessionPath` so session discovery has a witness.
+**Next: milestone 3** — port `recover-thinking` (Python, still unversioned at
+`~/.pi/agent/bin/recover-thinking`) to `bin/pi-salvage`, byte-identical dumps plus branch awareness;
+then delete the loose script and sweep the docs for the old name.
+
+**Loose ends worth knowing before you start:**
+- `pi-ctx.mjs` still sits at the repo root; milestone 3 introduces `bin/`, at which point moving it
+  to `bin/pi-ctx` is one `git mv` plus a symlink retarget on three machines. Decide there, not now.
 
 ## Live facts
 

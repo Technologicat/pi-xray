@@ -20,7 +20,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, readFileSync, symlinkSync, chmodSync, mkdirSync } from "node:fs";
+import { mkdtempSync, writeFileSync, readFileSync, symlinkSync, chmodSync, mkdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
@@ -587,4 +587,119 @@ test("CLI: --branches --json reports each tip's own branch, with no leakage betw
   assert.equal(byTip.aA.context_window, 100_000, "branch A never took the model change");
   assert.equal(byTip.aB.context_window, 40_000, "branch B did, and its threshold follows");
   assert.equal(byTip.aB.status, "OVER THRESHOLD", "30k against a 40k window minus 16k reserve");
+});
+
+// ---------------------------------------------------------------------------
+// The libraries as a surface (milestone 2 of briefs/pi-xray.md)
+// ---------------------------------------------------------------------------
+//
+// Namespace imports on purpose: these tests are about lib/session.mjs *as the
+// library the next tool will import* (pi-salvage, pi-transcript). Asserting
+// through pi-ctx.mjs's re-exports would prove the CLI wires up correctly and
+// leave the library's own surface untested — which is the half that has to
+// outlive the CLI.
+
+import * as libSession from "./lib/session.mjs";
+import * as libContext from "./lib/context.mjs";
+import * as libFormat from "./lib/format.mjs";
+
+test("lib/session.mjs agrees with pi about the session directory, on hostile cwds", () => {
+  // The encoding survives everything except the two characters pi replaces, and a
+  // trailing separator is the case where a hand-rolled version is most likely to
+  // produce `--…---` instead of `--…--`.
+  const cases = [
+    "/home/someone/Documents/project",
+    "/home/someone/Documents/project/",
+    "/tmp",
+    "/",
+    "/home/some.name/dir.with.dots",
+    "/home/someone/a-b",
+    "C:\\Users\\someone\\proj",
+    // The three forms a human or a script actually types into --cwd, each of which
+    // pi normalizes before encoding. Missing one of these does not crash anything;
+    // it reads a directory that does not exist and calls the session empty.
+    "~",
+    "~/projects/x",
+    "file:///tmp/from-a-url",
+    "relative/proj",
+    "/tmp/a/../b",
+  ];
+  for (const cwd of cases) {
+    assert.equal(
+      libSession.sessionDirFor(cwd, "/tmp/agent"),
+      pi.sm.getDefaultSessionDir(cwd, "/tmp/agent"),
+      `encoding differs for ${JSON.stringify(cwd)}`,
+    );
+  }
+});
+
+test("PI_CTX_SESSION_DIR is ours, not pi's — and the prefix is the whole point", () => {
+  // pi 1.7.0 defines no session-directory variable at all (its dist/ contains no such
+  // string; PI_CODING_AGENT_DIR is the agent dir, not the session dir). The earlier
+  // name here implied a precedence pi does not implement, and the failure mode of
+  // that is the nasty kind: pi keeps writing to the encoded path while this tool
+  // reads elsewhere, and the readout says "no sessions" about a directory full of
+  // them. Both halves asserted, so a rename back to a pi-shaped name fails here.
+  const prev = process.env.PI_CTX_SESSION_DIR;
+  process.env.PI_CTX_SESSION_DIR = "/tmp/somewhere-else";
+  try {
+    assert.equal(libSession.sessionDirFor("/home/someone/x", "/tmp/agent"), "/tmp/somewhere-else");
+    assert.notEqual(libSession.sessionDirFor("/home/someone/x", "/tmp/agent"),
+      pi.sm.getDefaultSessionDir("/home/someone/x", "/tmp/agent"),
+      "pi honors a variable it does not define — or ours stopped being ours");
+  } finally {
+    if (prev === undefined) delete process.env.PI_CTX_SESSION_DIR;
+    else process.env.PI_CTX_SESSION_DIR = prev;
+  }
+});
+
+test("reading never creates the session directory; pi's own helper does", () => {
+  // The read-only contract at its sharpest. pi owns the store, so
+  // getDefaultSessionDir() creates the directory as a side effect. A second reader
+  // with the same habit leaves a directory behind for every cwd anyone ever points
+  // it at, and converts "there are no sessions here" into an empty directory that
+  // looks like it was always there. The difference is deliberate, so it is pinned.
+  const agent = join(mkdtempSync(join(tmpdir(), "pi-ctx-nomkdir-")), "agent");
+  const mine = libSession.sessionDirFor("/home/someone/never-opened-this", agent);
+  assert.equal(existsSync(mine), false, "the readout created a session directory");
+  const piDir = pi.sm.getDefaultSessionDir("/home/someone/never-opened-this", agent);
+  assert.equal(existsSync(piDir), true, "pi stopped creating it — re-read this test's premise");
+});
+
+test("sessionFiles lists .jsonl only, newest first, and nothing if the dir is absent", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-ctx-files-"));
+  writeFileSync(join(dir, "old.jsonl"), "{}\n");
+  writeFileSync(join(dir, "note.txt"), "not a session");
+  writeFileSync(join(dir, "new.jsonl"), "{}\n");
+  // mtime decides, so set them explicitly rather than trusting a fast loop.
+  const now = Math.floor(Date.now() / 1000);
+  execFileSync("touch", ["-d", `@${now - 3600}`, join(dir, "old.jsonl")]);
+  execFileSync("touch", ["-d", `@${now}`, join(dir, "new.jsonl")]);
+  const got = libSession.sessionFiles(dir).map((p) => p.split("/").pop());
+  assert.deepEqual(got, ["new.jsonl", "old.jsonl"]);
+  assert.deepEqual(libSession.sessionFiles(join(dir, "nope")), []);
+});
+
+test("the seam is one-directional: no library imports the CLI, and format imports nothing", () => {
+  // The split exists so the next tools can import the reader and the accounting
+  // without dragging in a renderer, a color table and an argument parser. That is
+  // only true while the dependency arrows point this way, so pin the arrows — a
+  // future edit that reaches "just one helper" out of the CLI is exactly the drift
+  // that turns three tools back into three copies.
+  const here = join(fileURLToPath(import.meta.url), "..");
+  const src = (f) => readFileSync(join(here, f), "utf8");
+  for (const f of ["lib/session.mjs", "lib/context.mjs", "lib/format.mjs"]) {
+    assert.doesNotMatch(src(f), /from\s+["'][^"']*pi-ctx\.mjs["']/, `${f} imports the CLI`);
+  }
+  // format is a leaf: no local imports at all (it must not learn about sessions).
+  assert.doesNotMatch(src("lib/format.mjs"), /from\s+["']\.\/|from\s+["']\.\.\//,
+    "lib/format.mjs is no longer a leaf");
+  // And the libraries really do expose the surface the next tool needs.
+  for (const n of ["findPiDist", "loadEntries", "leafTips", "branchOf", "sessionDirFor", "sessionFiles"]) {
+    assert.equal(typeof libSession[n], "function", `lib/session.mjs missing ${n}`);
+  }
+  for (const n of ["computeUsage", "growthStats", "breakdown", "compactionSettings", "statusOf", "modelMeta"]) {
+    assert.equal(typeof libContext[n], "function", `lib/context.mjs missing ${n}`);
+  }
+  assert.equal(typeof libFormat.fmt, "function");
 });
