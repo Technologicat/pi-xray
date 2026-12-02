@@ -9,7 +9,10 @@ Design lives in `briefs/`, not-now work in `DEFERRED.md`, durable rules in `~/.p
 `lib/session.mjs`, `lib/context.mjs`, `lib/format.mjs`. 33 tests pass; output is byte-identical to the
 pre-split tool across every mode.
 
-**Milestone 3 is in flight** — `recover-thinking` → `bin/pi-salvage`. Landed:
+**Milestone 3 is done** — `bin/pi-salvage`, installed on maia and pleione; the loose
+`~/.pi/agent/bin/recover-thinking` is retired on both (archived in-repo). Acceptance gate met: dumps
+byte-identical to the archived Python on the 33-killed-turn poseman session (8 ids, 65 B to 66 KB),
+and in list mode every legacy line is a literal prefix of ours. 41 tests, 0 skipped.
 
 - `tools/legacy/recover-thinking.py`, the Python original, archived byte-for-byte (md5 `d9ba5756…`).
   Pristine on purpose: it is the golden reference the byte-identity gate runs against, so a note inside
@@ -19,10 +22,18 @@ pre-split tool across every mode.
   disagreement this repo exists to prevent.
 - `bin/` created; `pi-ctx.mjs` moved to `bin/pi-ctx.mjs`; symlinks retargeted on all three machines.
 
-Still to do: the CLI itself (list + dump + the branch column `pi-salvage` adds over Python), the
-acceptance diff against the archived Python on the poseman session that carries **33 killed turns**,
-tests (one comparison test skips where `python3` is absent), the docs sweep for the old name, then
-retiring `~/.pi/agent/bin/recover-thinking`.
+**Next: milestone 4** — `bin/pi-transcript`, the transcript/context extractor. Exit test: the
+cold-reader test in the brief (a ~150k-token session rendered under a 20k budget, readable by
+someone with no context for it) and `--context` agreeing with `pi-ctx` about which round the
+reading comes from. It must reuse `lib/session.mjs` — see `DEFERRED.md`.
+
+**Fleet state as of now:** `electra` was unreachable during this milestone (no route to host), so it
+still has the *old* layout: a dangling `~/.pi/agent/bin/pi-ctx` symlink pointing at the pre-`bin/`
+path, no `pi-salvage`, and the retired loose `recover-thinking`. The fix, next time it's up:
+`cd ~/Documents/koodit/pi-xray && git pull && ln -sfn ~/Documents/koodit/pi-xray/bin/pi-ctx.mjs
+~/.pi/agent/bin/pi-ctx && ln -sfn ~/Documents/koodit/pi-xray/bin/pi-salvage.mjs
+~/.pi/agent/bin/pi-salvage && rm -f ~/.pi/agent/bin/recover-thinking`, plus the hand-synced
+`~/.pi/agent/AGENTS.md` (it names the old tool).
 
 ## Live facts
 

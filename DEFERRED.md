@@ -7,13 +7,15 @@ Designs live in `briefs/`; this file holds pointers and everything not yet thoug
 
 ## Open
 
-### Build the milestone: three tools, one core — 2 of 4 done
+### Build the milestone: three tools, one core — 3 of 4 done
 **[`briefs/pi-xray.md`](briefs/pi-xray.md)** — design settled 2026-12-01; building 2026-12-02.
 **Done:** rename `pi-ctx` → `pi-xray` (GitHub, fleet table, docs, symlinks); the library split
 (`lib/session.mjs`, `lib/context.mjs`, `lib/format.mjs`) — 33 tests, byte-identical output, and two
 pre-existing defects found by the new tests (a session-dir env var pi never defined; `cwd` encoded
 raw). Full notes in the brief.
-**Remaining:** port
+**Remaining:** `pi-transcript` — the extractor, milestone 4, exit test being the cold-reader
+test in the brief (a ~150k session under a 20k budget) and `--context` agreeing with `pi-ctx` about
+which round the reading comes from.
 `recover-thinking` → `bin/pi-salvage` (unversioned today); build `pi-transcript` (the cold-reader
 path: session logs small enough to discuss in another frontend). Exit tests per milestone in the
 brief.
@@ -58,8 +60,3 @@ reader, the tree walk and the same branch inference `pi-ctx` uses, so the three 
 about which rounds happened. If that milestone starts re-implementing any of it, the split has
 failed and the fact is worth saying out loud.
 
-### `recover-thinking` is unversioned until milestone 3 lands
-Two copies on maia (`~/.pi/agent/bin/` and a loose `~/Documents/koodit/recover-thinking`,
-identical), one hand-placed on pleione, electra unchecked. The global `~/.pi/agent/AGENTS.md`
-documents the tool, so the fleet is told to use something nobody can diff. Fixed by milestone 3;
-do not delete the loose copies before the symlink points into the repo.

@@ -6,7 +6,8 @@ two implementations of "which session is the current one" is an arbitrary pair t
 silently.
 
 - **`pi-ctx`** — built. The context-usage readout, documented below.
-- **`pi-salvage`** — planned. Dump the thinking (and text) of turns pi killed mid-output.
+- **`pi-salvage`** — built. Dump the thinking (and text) of turns pi killed mid-output.
+  Ported from a Python original kept in `tools/legacy/`, and byte-identical to it on the dump.
 - **`pi-transcript`** — planned. Render a session as a compact transcript, or as a context pack.
 
 Repo and CLI names are deliberately different: the repo is `pi-xray`, the commands stay literal
@@ -47,8 +48,13 @@ Node ≥ 20 (whatever pi runs on). One file, no dependencies.
 
 ```sh
 git clone git@github.com:Technologicat/pi-xray.git ~/Documents/koodit/pi-xray
-ln -s ~/Documents/koodit/pi-xray/bin/pi-ctx.mjs ~/.pi/agent/bin/pi-ctx
+ln -s ~/Documents/koodit/pi-xray/bin/pi-ctx.mjs    ~/.pi/agent/bin/pi-ctx
+ln -s ~/Documents/koodit/pi-xray/bin/pi-salvage.mjs ~/.pi/agent/bin/pi-salvage
 ```
+
+One symlink per tool: `bin/` holds the entry points, `lib/` the shared reader and
+accounting. The installed name comes from the symlink, so the `.mjs` (which Node needs,
+to read the file as ESM rather than CommonJS) is never typed.
 
 Inside pi this needs no `PATH` edit: pi prepends its agent `bin/` directory to
 `PATH` for every shell command it runs (`utils/shell.js`, `getShellEnv`), so
@@ -128,6 +134,7 @@ exits the process. The parts worth importing live beside it.
 | `lib/session.mjs` | finding pi, the session-directory encoding, the tolerant JSONL reader, the tree walk | rendering; `process.exit` (it throws an `Error` with `exitCode` instead) |
 | `lib/context.mjs` | the token accounting, imported from pi; the compaction threshold; model metadata; `statusOf` | the CLI; any guess at a number pi already computes |
 | `lib/format.mjs` | number groups, bars, relative time | any knowledge of sessions (it is a leaf) |
+| `bin/pi-salvage.mjs` | the killed-turn listing and dump, plus the branch column | an import of pi — it needs none |
 
 The arrows go one way — **no library imports the CLI** — and a test pins that, in the
 same way it pins the encoding: the reason for the split is that `pi-salvage` and
@@ -135,9 +142,13 @@ same way it pins the encoding: the reason for the split is that `pi-salvage` and
 and an argument parser. A library that reaches back "for just one helper" turns three
 tools back into three copies of the same code.
 
-Tests import through `pi-ctx.mjs`'s re-exports (the public surface), so moving a
-function between modules is a refactor rather than a breaking change; the library
-surface itself is asserted separately.
+`pi-salvage` is the proof the split pays: it imports `session` and `format` and stops there.
+No pi import at all, so a pi upgrade that moves the accounting modules cannot break recovery,
+and it starts without touching the 20 MB of pi's code the readout loads.
+
+Tests import through `bin/pi-ctx.mjs`'s re-exports (the public surface), so moving a function
+between modules is a refactor rather than a breaking change; the library surface itself is
+asserted separately, because the surface is what the next tool will link against.
 
 ## Why the number is pi's number
 
@@ -222,7 +233,95 @@ usual cause is the summary's own budget: each pass re-emits the *previous*
 summary in full and thinking is charged against the same 16 384-token output cap,
 so a long session dies at the output limit rather than at the window.
 
+## `pi-salvage` — recover the thinking of turns pi cut off
+
+When a round dies — per-turn output limit, a hand on Esc, a request that fell over — pi
+persists the partial assistant message with everything that had streamed to disk,
+**including the thinking block**. That work product exists nowhere else: the reply was never
+written, and re-deriving it from scratch costs another budget-sized turn, which can cut off
+in the same place. Hence the protocol this tool is built for: **dump first, analyze second**.
+
+```
+$ pi-salvage
+session: ~/.pi/agent/sessions/--home-jje-Documents-lmstudio_mcp-poseman--/2026-10-29T…jsonl
+  id         time (UTC)          stop      thinking     text  on
+  f952e616   2026-11-26 08:34:49 error            0        0  live
+  161e59b9   2026-11-26 07:44:52 aborted        878        0  live
+  3612b095   2026-11-24 15:12:03 length      51 402        0  t1
+  tips: t1=3612b095 t2=f952e616 (live)
+  3 killed turns: 2 on the live branch, 1 not
+```
+
+| | |
+|---|---|
+| `pi-salvage` | list the killed turns of this shell's session |
+| `pi-salvage ID…` | dump those turns — exact id or unique prefix |
+| `--live` | only the turns still on the branch pi would resume |
+| `--branch t1` | only the turns under leaf tip `t1` (or a tip id) |
+| `--all` | every session of this directory, one table each |
+| `--json` | one object per line |
+| `--session FILE`, `--cwd DIR`, `--agent-dir DIR`, `--last` | session selection, as in `pi-ctx` |
+
+A **killed turn** is an assistant message whose `stopReason` is `length` (output limit: the
+thinking may be complete or mid-flight, and a tool call cut mid-stream is gone — its
+arguments never parsed — while the thinking that preceded it is intact), `aborted`, or
+`error`. The thinking lives under the block's **`thinking`** key, not `text`; probing `text`
+reads it as empty, which is exactly how it hides.
+
+**Do not read `aborted` backwards.** A round killed before its usage report is persisted with
+all-zero `usage`, and no zero-usage turn has any other stop reason — but roughly half of all
+rounds carry no out-loud text at all (the ordinary thinking→tool-call round) and nearly all of
+those log normally. So `aborted` + zeros means *something cancelled this request*, and nothing
+more. The content is in the file; the *cause* is not.
+
+### Why the `on` column exists
+
+A session file is a tree, not a log: an aborted round leaves a stub and the retry continues
+from the same parent, so `pi-ctx --branches` shows several leaf tips. A flat listing offers a
+killed turn from a dead end as an equal candidate with no hint that its branch stops two
+rounds later — and *"is this thinking still on my thread?"* is the first question the salvage
+protocol needs answered, because it decides whether the dump is a continuation or a
+post-mortem. `live` is pi's own inference: the last entry in file order, which is what
+`SessionManager._buildIndex` treats as the leaf on resume. `orphan` means the entry reaches no
+tip, which happens only when a `parentId` points at something that is not there — and the walk
+terminates rather than hanging, so you see the anomaly instead of a stuck tool.
+
+Notes about branches and about turns that stored nothing go to **stderr**, so
+`pi-salvage ID > notes.txt` holds nothing but recovered text.
+
+### Lineage, and the gate
+
+Ported 2026-12-03 from `recover-thinking` (Python), archived byte-for-byte at
+`tools/legacy/recover-thinking.py` — kept because it is the acceptance test in executable form:
+
+```sh
+diff <(python3 tools/legacy/recover-thinking.py --session F 3612b095) \
+     <(node bin/pi-salvage.mjs          --session F 3612b095)      # empty
+```
+
+In listing mode the stronger property holds: every line the Python prints is a *literal
+prefix* of ours, header included, so the field widths still agree character for character and
+the only change is the appended column. Two deliberate divergences, both priced: exit code
+**2** (not 1) for a wrong request — unknown flag, missing file, unknown or ambiguous id — so
+that 1 means "nothing there" in both CLIs of this repo; and a missing file is a message rather
+than a traceback. The comparison tests skip where `python3` is absent rather than quietly
+becoming weaker than the milestone claims.
+
+Unlike `pi-ctx`, **this tool imports nothing from pi** — reading a session is not the same job
+as counting tokens — so a pi upgrade that moves the accounting modules cannot break recovery.
+
 ## Tests
+
+`node --test` — no dependencies, no network, and nothing read from `~/.pi/agent` except pi's
+own *code*. Two conventions worth knowing before adding one:
+
+- **Fidelity tests assert agreement with pi's functions, not copied numbers**, so a test
+  cannot go stale quietly while pi moves. This is how the two defects recorded in
+  `briefs/pi-xray.md` were found: a test that restates a rule can only ever catch a violation
+  of itself.
+- **The `pi-salvage` ↔ legacy comparisons SKIP where `python3` is absent**, and the report
+  shows the skip. A comparison that quietly stops running is worse than one that is loudly
+  skipped.
 
 ```sh
 node --test test.mjs        # 28 tests, ~3.2s
@@ -259,6 +358,10 @@ Working, in daily use. Known limitations, all stated rather than papered over:
   forecast; one screenshot-heavy round changes the picture.
 
 ## Plans
+
+Milestones 1–3 of `briefs/pi-xray.md` are done — the rename, the library split, and
+`pi-salvage`. What remains is `pi-transcript` (milestone 4) and the open questions at the end
+of the brief. Current state lives in `CONTEXT.md`, open items in `DEFERRED.md`.
 
 This repo is about to become **pi-xray**: the same readout plus two sibling tools that read the
 same session files — a killed-turn recovery tool and a transcript extractor (`--transcript` for
