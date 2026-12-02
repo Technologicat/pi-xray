@@ -23,7 +23,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, readFileSync, symlinkSync, chmodSync, mkdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 const CLI = join(fileURLToPath(import.meta.url), "..", "bin", "pi-ctx.mjs");
 import {
@@ -702,4 +702,216 @@ test("the seam is one-directional: no library imports the CLI, and format import
     assert.equal(typeof libContext[n], "function", `lib/context.mjs missing ${n}`);
   }
   assert.equal(typeof libFormat.fmt, "function");
+});
+
+// ---------------------------------------------------------------------------
+// 12. pi-salvage (milestone 3 of briefs/pi-xray.md)
+// ---------------------------------------------------------------------------
+
+const SALVAGE = join(fileURLToPath(import.meta.url), "..", "bin", "pi-salvage.mjs");
+const LEGACY = join(fileURLToPath(import.meta.url), "..", "tools", "legacy", "recover-thinking.py");
+
+// The port's acceptance test is a comparison, and a comparison needs both sides. The
+// archived Python is the reference (tools/legacy/README.md), so where python3 exists the
+// suite runs it; where it doesn't, these tests skip rather than quietly becoming weaker
+// than the milestone claims. A skip is visible in the report; an unrun comparison is not.
+const HAVE_PY = (() => {
+  try { execFileSync("python3", ["--version"], { stdio: "ignore" }); return true; }
+  catch { return false; }
+})();
+
+/**
+ * Run a CLI and return { code, out, err } — never throwing, and always giving both
+ * streams. `spawnSync` rather than `execFileSync` because the latter hands back stderr
+ * only on failure, and half of what pi-salvage says worth knowing (a turn that stored
+ * nothing, a dump off the live branch) goes to stderr *on a successful run*. A test
+ * that cannot see stderr would assert the note is absent and pass.
+ */
+function runCli(file, args, opts = {}) {
+  const r = spawnSync(process.execPath, [file, ...args],
+    { encoding: "utf8", timeout: 15_000, ...opts });
+  return { code: r.status ?? -1, out: r.stdout ?? "", err: r.stderr ?? "" };
+}
+const runPy = (args) => {
+  const r = spawnSync("python3", [LEGACY, ...args], { encoding: "utf8" });
+  return { code: r.status ?? -1, out: r.stdout ?? "", err: r.stderr ?? "" };
+};
+
+/**
+ * A session with the shapes recovery has to handle, plus a fork.
+ *
+ * The dead branch is written *before* the trunk's tail on purpose: pi infers the live
+ * leaf as the last entry in file order, so the trunk (tip a2) is live and the abandoned
+ * branch (tip a3) is t1 — the case the `on` column exists to distinguish. Sizes: k1's
+ * thinking holds one astral character, which `len()` counts as 1 and `.length` as 2;
+ * k4 streamed nothing at all, which is what an `error` round usually looks like.
+ */
+function salvageFixture(extra = []) {
+  return write("s.jsonl", [
+    header(), system("s1", null),
+    user("u1", "s1", "start", 2),
+    asst("a1", "u1", { total: 1000, sec: 3 }),
+    user("u2", "a1", "continue", 4),
+    asst("k3", "u2", { total: null, sec: 5, stop: "length", thinking: "thinking from the dead branch" }),
+    asst("a3", "k3", { total: null, sec: 6, stop: "aborted", text: "a reply that never finished" }),
+    asst("k1", "u2", { total: 2000, sec: 7, stop: "length", thinking: "a \u{1F914} and a plan", text: "partial reply" }),
+    asst("k2", "k1", { total: null, sec: 8, stop: "aborted", text: "text only" }),
+    asst("k4", "k2", { total: null, sec: 9, stop: "error" }),
+    asst("a2", "k4", { total: 3000, sec: 10 }),
+    ...extra,
+  ]).path;
+}
+
+test("pi-salvage lists exactly what the archived Python lists, with the branch column appended", (t) => {
+  if (!HAVE_PY) return t.skip("python3 not installed — the legacy comparison cannot run");
+  const path = salvageFixture();
+  const py = runPy(["--session", path]);
+  const mine = runCli(SALVAGE, ["--session", path]);
+  assert.equal(mine.code, py.code, `exit codes differ: py ${py.code}, ours ${mine.code}`);
+  const pyLines = py.out.split("\n");
+  const myLines = mine.out.split("\n");
+  // Ours may run longer, but only by the two lines this tool adds when there is more
+  // than one tip to tell apart. Anything else in the surplus is an unexplained difference.
+  const extra = myLines.slice(pyLines.length);
+  assert.ok(extra.every((l) => l === "" || /^  (tips:|\d+ killed turns:)/.test(l)),
+    `unexpected extra lines: ${JSON.stringify(extra)}`);
+  pyLines.forEach((p, i) => {
+    // The strongest form of "unchanged": every line the Python printed is a literal
+    // prefix of ours, so the only difference is the appended column — including the
+    // header, which means the field widths still agree character for character.
+    assert.ok(myLines[i].startsWith(p),
+      `line ${i}:\n  legacy: ${JSON.stringify(p)}\n  ours:   ${JSON.stringify(myLines[i])}`);
+  });
+  // And the column is real, not an empty pad.
+  assert.ok(myLines.some((l) => l.endsWith("live")), "no live rows in a fixture that has them");
+});
+
+test("dumps are byte-identical to the archived Python, for every shape of killed turn", (t) => {
+  if (!HAVE_PY) return t.skip("python3 not installed");
+  const path = salvageFixture();
+  for (const id of ["k1", "k2", "k3", "k4", "a3"]) {
+    const py = runPy(["--session", path, id]);
+    const mine = runCli(SALVAGE, ["--session", path, id]);
+    assert.equal(mine.code, py.code, `${id}: exit ${mine.code} vs ${py.code}`);
+    assert.equal(mine.out, py.out, `${id}: dump differs`);
+    assert.ok(py.out.length > 0 || id === "k4", `${id}: nothing to compare`);
+  }
+});
+
+test("sizes count characters, not UTF-16 code units", () => {
+  // "a 🤔 and a plan" is 13 code points and 14 UTF-16 units. The size column is the index
+  // is 14 code points and 15 UTF-16 units — the point being the 1-unit gap, which is what
+  // `.length` would get wrong. Both numbers are checkable: python3 len() agrees below.
+  const path = salvageFixture();
+  const j = runCli(SALVAGE, ["--session", path, "--json"]);
+  assert.equal(j.code, 0, j.err);
+  const rows = j.out.trim().split("\n").map((l) => JSON.parse(l));
+  const k1 = rows.find((r) => r.id === "k1");
+  assert.equal(k1.thinking, 14, "counted UTF-16 units — Array.from, not .length");
+  assert.equal(k1.text, "partial reply".length);
+  if (HAVE_PY) {
+    const py = runPy(["--session", path, "--json"]);
+    const pyRow = py.out.trim().split("\n").map((l) => JSON.parse(l)).find((r) => r.id === "k1");
+    assert.equal(k1.thinking, pyRow.thinking);
+  }
+});
+
+test("the `on` column names the tip, and --live / --branch filter on it", () => {
+  const path = salvageFixture();
+  const list = runCli(SALVAGE, ["--session", path]);
+  assert.equal(list.code, 0, list.err);
+  const col = (line) => line.trim().split(/\s+/).pop();
+  const rows = Object.fromEntries(list.out.split("\n")
+    .filter((l) => /^  (k\d|a3)\s/.test(l)).map((l) => [l.trim().split(/\s+/)[0], col(l)]));
+  assert.equal(rows.k1, "live", "trunk turn should read live");
+  assert.equal(rows.k4, "live");
+  assert.equal(rows.a3, "t1", "a turn on the abandoned branch must not read live");
+  assert.equal(rows.k3, "t1");
+  assert.match(list.out, /tips: t1=\S+ t2=\S+ \(live\)/, "no legend naming the tips");
+  assert.match(list.out, /5 killed turns: 3 on the live branch, 2 not/);
+
+  const live = runCli(SALVAGE, ["--session", path, "--live"]);
+  assert.equal(live.code, 0, live.err);
+  assert.ok(!/\ba3\s/.test(live.out) && !/\bk3\s/.test(live.out), "--live kept dead-branch turns");
+  assert.equal((live.out.match(/^  k\d/gm) || []).length, 3);
+
+  const dead = runCli(SALVAGE, ["--session", path, "--branch", "t1"]);
+  assert.equal(dead.code, 0, dead.err);
+  assert.equal((dead.out.match(/^  (k3|a3)/gm) || []).length, 2);
+});
+
+test("a turn that stored nothing says so on stderr and leaves the dump clean", () => {
+  // k4 is an `error` round with no thinking and no text: the header is the whole dump,
+  // and the interesting fact ("nothing streamed") would otherwise look like a broken
+  // tool. It goes to stderr so `pi-salvage k4 > notes.txt` holds only recovered text —
+  // and so stdout stays byte-identical to the Python, which has no such note.
+  const path = salvageFixture();
+  const r = runCli(SALVAGE, ["--session", path, "k4"]);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /^=== killed turn k4 .* stop=error ===\n$/, `stdout was: ${JSON.stringify(r.out)}`);
+  assert.doesNotMatch(r.out, /pi-salvage:/, "a note leaked into the dump");
+  assert.match(r.err, /no thinking and no text/);
+});
+
+test("pi-salvage exit codes: 2 for a wrong request, 1 for nothing there", () => {
+  const path = salvageFixture();
+  assert.equal(runCli(SALVAGE, ["--nonsense"]).code, 2);
+  assert.equal(runCli(SALVAGE, ["--session", "/nonexistent/x.jsonl"]).code, 2);
+  assert.equal(runCli(SALVAGE, ["--session", path, "zzzzzz"]).code, 2, "unknown id is a usage error");
+  assert.equal(runCli(SALVAGE, ["--session", path, "--branch", "t9"]).code, 2);
+  // Nothing on the live branch: only the dead branch has killed turns.
+  const onlyDead = write("d.jsonl", [
+    header(), system("s1", null), user("u1", "s1", "go", 2),
+    asst("k1", "u1", { total: null, sec: 3, stop: "length", thinking: "dead" }),
+    asst("z1", "k1", { total: null, sec: 4, stop: "toolUse", text: "tip of the only branch" }),
+  ]).path;
+  // One tip → everything is on it → live. So --live finds the turn; the empty case needs
+  // two branches, which is what the next assertion builds.
+  assert.equal(runCli(SALVAGE, ["--session", onlyDead, "--live"]).code, 0);
+  const noKills = write("c.jsonl", [
+    header(), system("s1", null), user("u1", "s1", "go", 2),
+    asst("a1", "u1", { total: 900, sec: 3 }),
+  ]).path;
+  assert.equal(runCli(SALVAGE, ["--session", noKills]).code, 1, "a clean session has nothing to salvage");
+});
+
+test("a parentId cycle does not hang the walker; the turns reach no tip and say so", () => {
+  // Measure-zero in files pi writes, and exactly the kind of thing a repair script or a
+  // hand-edit leaves behind. The old walk spun forever; now the cycle members are simply
+  // not on any branch, which is what `orphan` means.
+  const cyc = (id, parentId, sec) => ({
+    type: "message", id, parentId, timestamp: iso(sec),
+    message: { role: "assistant", content: [{ type: "thinking", thinking: `cycle ${id}` }],
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+      stopReason: "length", timestamp: T0 + sec * 1000 },
+  });
+  const path = salvageFixture([cyc("c1", "c2", 11), cyc("c2", "c1", 12)]);
+  const r = runCli(SALVAGE, ["--session", path]);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /^  c1\s+.*orphan$/m);
+  assert.match(r.out, /^  c2\s+.*orphan$/m);
+});
+
+test("pi-ctx and pi-salvage read the same session — the coupling the lib extraction is for", () => {
+  // Two implementations of "which session is current" is the failure the brief names as
+  // the reason this is one repo. A readout describing one round set and a salvage tool
+  // describing another is indistinguishable from a weird session, so the agreement is
+  // pinned here rather than trusted.
+  const agent = mkdtempSync(join(tmpdir(), "xray-both-"));
+  const dir = libSession.sessionDirFor("/tmp/both-tools-cwd", agent);
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, "2026-12-03T00-00-00-000Z_sess-0001.jsonl");
+  writeFileSync(file, [header("/tmp/both-tools-cwd"), system("s1", null), user("u1", "s1", "go", 2),
+    asst("a1", "u1", { total: 1200, sec: 3 }),
+    asst("k1", "a1", { total: null, sec: 4, stop: "length", thinking: "cut here" })]
+    .map((e) => JSON.stringify(e)).join("\n") + "\n");
+  const common = ["--cwd", "/tmp/both-tools-cwd", "--agent-dir", agent];
+  // PI_SESSION_FILE would name *this* session and outrank the directory; a test of
+  // directory selection has to take it away, exactly as --last does for a user.
+  const env = { ...process.env, PI_SESSION_FILE: "/nonexistent" };
+  const readout = JSON.parse(execFileSync(process.execPath, [CLI, ...common, "--json"],
+    { encoding: "utf8", env }));
+  const salv = runCli(SALVAGE, common);
+  assert.match(salv.out, new RegExp(`session: ${file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\n`));
+  assert.equal(readout.session, file, "the two tools picked different files");
 });
