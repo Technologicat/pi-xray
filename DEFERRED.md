@@ -7,11 +7,13 @@ Designs live in `briefs/`; this file holds pointers and everything not yet thoug
 
 ## Open
 
-### Build the milestone: `pi-ctx` → `pi-xray`, three tools, one core
-**[`briefs/pi-xray.md`](briefs/pi-xray.md)** — design settled 2026-12-01, build scheduled
-2026-12-02. Rename, extract `lib/session.mjs` + `lib/context.mjs`, port `recover-thinking`
-(unversioned today), build `pi-transcript` (the salvage path: session logs small enough to
-discuss in another frontend). Four committable milestones with exit tests in the brief.
+### Build the milestone: three tools, one core — 1 of 4 done
+**[`briefs/pi-xray.md`](briefs/pi-xray.md)** — design settled 2026-12-01; building 2026-12-02.
+**Done:** rename `pi-ctx` → `pi-xray` (GitHub, fleet table, docs, symlinks).
+**Remaining:** extract `lib/session.mjs` + `lib/context.mjs` (28 tests must stay green); port
+`recover-thinking` → `bin/pi-salvage` (unversioned today); build `pi-transcript` (the cold-reader
+path: session logs small enough to discuss in another frontend). Exit tests per milestone in the
+brief.
 
 ### Pi session log extractor — filed 2026-10-18, moved here 2026-12-01
 Moved from the `lmstudio_mcp` workspace `DEFERRED.md`, because the code it describes belongs to

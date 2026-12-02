@@ -1,4 +1,20 @@
-# pi-ctx — context-usage readout for [pi](https://pi.dev)
+# pi-xray — session forensics for [pi](https://pi.dev)
+
+One repo for the small command-line tools that read pi's session files. They share session
+discovery, a read-only tolerant reader and branch inference, which is why they live together:
+two implementations of "which session is the current one" is an arbitrary pair that fails
+silently.
+
+- **`pi-ctx`** — built. The context-usage readout, documented below.
+- **`pi-salvage`** — planned. Dump the thinking (and text) of turns pi killed mid-output.
+- **`pi-transcript`** — planned. Render a session as a compact transcript, or as a context pack.
+
+Repo and CLI names are deliberately different: the repo is `pi-xray`, the commands stay literal
+about what they do, so the installed name on `PATH` remains `pi-ctx`.
+
+---
+
+## `pi-ctx` — context-usage readout
 
 Answers the question pi's footer only half asks: **how full is my context, how
 fast is it filling, what is filling it, and how many rounds until pi compacts?**
@@ -30,8 +46,8 @@ gufo/flash-next  thinking=medium  session 01a231ee…
 Node ≥ 20 (whatever pi runs on). One file, no dependencies.
 
 ```sh
-git clone git@github.com:Technologicat/pi-ctx.git ~/Documents/koodit/pi-ctx
-ln -s ~/Documents/koodit/pi-ctx/pi-ctx.mjs ~/.pi/agent/bin/pi-ctx
+git clone git@github.com:Technologicat/pi-xray.git ~/Documents/koodit/pi-xray
+ln -s ~/Documents/koodit/pi-xray/pi-ctx.mjs ~/.pi/agent/bin/pi-ctx
 ```
 
 Inside pi this needs no `PATH` edit: pi prepends its agent `bin/` directory to
@@ -43,7 +59,7 @@ In a plain shell outside pi that directory is usually not on `PATH`, so either
 call it by path or add a symlink in a directory that is:
 
 ```sh
-ln -s ~/Documents/koodit/pi-ctx/pi-ctx.mjs ~/.local/bin/pi-ctx
+ln -s ~/Documents/koodit/pi-xray/pi-ctx.mjs ~/.local/bin/pi-ctx
 ```
 
 The tool reads, and never writes; see [Tests](#tests) for why that is a contract

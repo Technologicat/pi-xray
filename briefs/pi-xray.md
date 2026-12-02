@@ -1,7 +1,8 @@
 # pi-xray milestone — one repo for pi session forensics
 
 **Status:** design settled 2026-12-01 (decided in the session that built `pi-ctx`); build
-scheduled 2026-12-02. Nothing here is started.
+2026-12-02. **Milestone 1 (rename) done 2026-12-02**; the tool names below reflect the decision
+made that day (`pi-salvage`, not `pi-thoughtreader`).
 
 ## The decision
 
@@ -34,7 +35,7 @@ pi-xray/
   lib/session.mjs     discovery, tolerant read, branch/tip walk, pi-dist locate + import
   lib/context.mjs     the token accounting currently in pi-ctx.mjs (imports pi's own functions)
   bin/pi-ctx          readout (existing tool, unrenamed — it is what people type)
-  bin/pi-thoughtreader   recover-thinking, ported (§ port)
+  bin/pi-salvage              recover-thinking, ported (§ port)
   bin/pi-transcript      history / context extractor (§ extractor)
   test/               node:test, one suite; fidelity tests assert agreement with pi's functions
   DEFERRED.md         open items travel with this code
@@ -63,7 +64,7 @@ Two modes:
 
 - **`--transcript`** — the whole history, tree and all: user/assistant turns, thinking included
   or not (`--thinking`), tool calls summarised to one line or dropped (`--tools none|summary|full`),
-  model and reasoning level per turn, compaction boundaries marked. The salvage path.
+  model and reasoning level per turn, compaction boundaries marked. The cold-reader path.
 - **`--context`** — what pi would actually send *right now*: compaction-truncated,
   branch-correct, via pi's own `buildSessionProjection`. Not reachable from Python without
   re-implementing pi's projection, i.e. guessing. This is `pi-ctx`'s token question answered in
@@ -73,13 +74,14 @@ From `cc-log-extract`, worth carrying over: multi-session input, `-o` output, pe
 tagging, and the discipline of keeping the raw model identifier verbatim somewhere (grouping is
 a convenience; the raw string is the record).
 
-**Acceptance test for the salvage mode**, since it is the point of the tool: a real session of
+**The cold-reader test** — the acceptance test for transcript mode, since it is the point of the
+tool: a real session of
 ~150 k tokens renders under a stated budget (say 20 k) while keeping every user prompt, every
 assistant text block, and the tool-call *names and arguments* — and the render round-trips: it
 contains enough that a cold reader can say what the session decided. A byte-count reduction with
 no such check is a metric, not a capability.
 
-## `pi-thoughtreader` — recover-thinking, ported
+## `pi-salvage` — recover-thinking, ported
 
 Today: `~/.pi/agent/bin/recover-thinking`, Python, ~150 lines, and **unversioned** —
 `~/Documents/koodit` is not a repo, so the only copies are two on maia (identical md5) and one
@@ -112,23 +114,26 @@ second") is the documented use and should be the README's first example.
 2. Extract `lib/session.mjs` + `lib/context.mjs`; `bin/pi-ctx` becomes a thin renderer.
    **Exit:** the existing 28 tests still pass, and a new test asserts `lib/session.mjs` and pi's
    `getDefaultSessionDir`/`buildSessionPath` agree.
-3. Port `recover-thinking` → `bin/pi-thoughtreader`; delete the loose `koodit/recover-thinking`
+3. Port `recover-thinking` → `bin/pi-salvage`; delete the loose `koodit/recover-thinking`
    once the symlink points into the repo; sweep docs for the old name (`grep -rn
    recover-thinking ~/.pi ~/.claude ~/Documents`). **Exit:** on a real session with a killed
    turn, byte-identical dump to the Python version, plus a branch column the Python version
    cannot produce.
-4. Build `bin/pi-transcript`. **Exit:** the salvage test above, and `--context` agreeing with
+4. Build `bin/pi-transcript`. **Exit:** the cold-reader test above, and `--context` agreeing with
    `pi-ctx` about which round the reading comes from for the same session.
 
 ## Open questions
 
-- **Final name for `recover-thinking`.** My recommendation: **`pi-thoughtreader`** (the user's
-  suggestion) — it is clear to a stranger, it is what the tool dumps, and it forms a coherent
-  pair with `pi-xray`: one sees inside, the other reads the mind back off a file. Alternates,
-  all defensible: `pi-ghosts` (what survives a dead turn — more exact, since it reads *only*
-  killed turns, but gothic), `pi-residue` (clinical, accurate), `pi-memento` (a preserved object
-  that reminds you of lost work). Deliberately rejected: `pi-salvage` — "salvage" is the
-  *extractor's* motivation, so putting it on this tool steals its headline word.
+- ~~Final name for `recover-thinking`~~ **Decided 2026-12-02: `pi-salvage`.** Shorter than the
+  alternatives, and accurate to the case that matters — output cut off mid-thinking, work salvaged
+  off disk. Alternates kept for the record: `pi-thoughtreader` (the assistant's pick; pairs with
+  `pi-xray` — one sees inside, the other reads the mind back), `pi-ghosts` (exact but gothic),
+  `pi-residue` (clinical), `pi-memento`.
+  - The assistant's objection to `pi-salvage` was that "salvage" is the *extractor's* motivation.
+    It isn't: the extractor is `pi-transcript`, which never says the word — the collision lived
+    only in this brief's prose, in the phrase "the salvage test" for the extractor's acceptance
+    test. That phrase is now **the cold-reader test**, which is what the test actually is, so the
+    word has one owner.
 - Does the `/ctx` **pi extension** (in-memory readout, no subprocess, sees the in-flight round)
   live in this repo too? It reuses `lib/context.mjs` verbatim, so yes by the same coupling
   argument — but it is a separate milestone, and pi extensions have their own packaging
