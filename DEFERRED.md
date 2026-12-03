@@ -48,8 +48,13 @@ flat caps. The symmetry tell says one dimension having age-awareness while four 
 last edit happened to land, not a design. Proposed shape is *one spec, not five knobs*: accept
 `recent:400`-style values on any of `--thinking/--results/--args/--user/--text`, and express the
 ladder's own tiers in that vocabulary, so a reader can write out what the ladder does by hand.
-**Why deferred:** the ladder's defaults serve the use today, and the ask wants a real session where
-reasoning from the far past is wanted and 400 chars of it is just noise. Exit test: a fixture where
-recent rounds keep thinking heads and far rounds drop them, and explicit `--thinking full` still
-beats the tier.
+**The deferral rationale was wrong; the user caught it same day.** I asked for a session where
+far-past reasoning at 400 chars is noise — that is ~all of them. The case I couldn't produce is the
+*opposite* (far-past reasoning wanted), and it's rare. So the tier is not a variant that has to earn
+its keep: once thinking is opted into at all, `recent:N` is the shape that should be its default
+meaning, with `head:N` and `full` kept as the flat escapes. Left unfixed tonight only because it
+edits a knob surface hours old, not because it waits on data — **status: next-small-job.**
+Exit test: a fixture where recent rounds keep thinking heads and far rounds drop them; explicit
+`--thinking full` still beats the tier; and the ladder reporting its own tiers in vocabulary a user
+can type.
 
