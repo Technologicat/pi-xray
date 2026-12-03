@@ -330,9 +330,10 @@ session fits somewhere it can be discussed.
 $ pi-transcript --turns 20 --budget 12000
 # transcript of ~/.pi/agent/sessions/--home-…/2026-12-01T…jsonl
 # session 01a231ee · cwd ~/proj · 2026-12-01 14:07 → 2026-12-02 23:47 · 1 235 entries, 1 tip
-# tools=summary results=none args=40 thinking=none summaries=1200
+# tools=summary results=none args=40/40/40 thinking=none summaries=1200
+# prose: user=full/800/200 text=full/600/200 (recent 5 rounds kept as asked)
 # range: last 20 of 30 user turns — other turns exist in the session
-# fits the 12 000-token budget by: tool results dropped, argument values capped at 80 chars, …
+# fits the 12 000-token budget by: tool results dropped, argument values capped at 40 chars, …
 ## 21:14:02 user
 Let's try the guarded corner.
 ### 21:14:19 assistant · gufo/flash-next
@@ -348,20 +349,54 @@ The guard is the cheapest thing that could kill the reversal, so start there.
 | `--budget N` | degrade until it fits, and print which steps it took |
 | `--turns N` · `--since WHEN` | render a range: N user turns, `2026-11-26`, or `-6h` |
 | `--tools summary\|none\|full` | tool calls (default `summary`: one line each) |
-| `--results head:200\|none\|full` | tool output |
-| `--thinking off\|head:400\|full` | thinking — **off by default**, the out-loud text is the gist |
-| `--args 240\|full`, `--user N`, `--text N`, `--summaries head:1200\|none\|full` | the truncation caps |
+| `--results`, `--args`, `--thinking`, `--user`, `--text` | a **cap** per dimension — see [Caps](#caps-a-bare-number-is-tiered-headn-is-flat) |
+| `--summaries head:1200\|none\|full` | compaction summaries — the one dimension that is not tiered |
+| defaults | `results 200`, `args 240`, `thinking off`, `summaries 1200`, prose `full` |
 | `--all` · `--leaf ID` · `--branches` · `-o FILE` | every session of the directory · a branch · trunk once then each tip · write to a file |
+
+### Caps: a bare number is tiered, `head:N` is flat
+
+Every truncation knob takes the same value grammar, because *how much of this is worth
+reading* depends on how old it is — and one dimension having age-awareness while four had flat
+caps turned out to be the symmetry tell, not a design.
+
+```
+CAP = none | full | head:N | recent:N | N        (a bare N is tiered)
+```
+
+A cap is three numbers — `recent`, `mid`, `far` — and the tier is a property of the **round**:
+a user prompt and the replies it provoked, measured from the end of the branch. Five rounds are
+recent, twenty back and further is the far past, the middle is the argument that survived.
+Cutting a prompt and its answer on different rulers is what the unified tier fixes: half a
+pair misreads as a refusal.
+
+| `--thinking 400` | recent 400, then nothing | the draft is for the moment of use; `pi-salvage` is one command away |
+| `--results 200` | recent 200, then nothing | read once; the `← bash [5 009 chars]` line survives, carrying the size and the error flag |
+| `--user 3000` | recent 3000, mid 800, far 200 | prose keeps its shape — an empty prompt is a hole, not a small prompt |
+| `--text 3000` | recent 3000, mid 600, far 200 | as above |
+| `--args 240` | recent 240, mid 120, far 60 | never zero: an operation without its arguments is a different fact, not a shorter one |
+
+Caps are **monotone** — older text is never longer than newer — which is what makes
+`recent:400` mean "400 where it is live" without each dimension inventing a tail. `head:N` is
+the flat form, the same N everywhere including where it no longer says anything, and `full`
+means everything. The header prints whichever shape resulted: `thinking=recent:400*`,
+`user=3000/800/200`, `args=none` — with `*` on any dimension you set, which the ladder then
+never touched.
+
+`none` and a tier's `0` are different questions, and the difference is visible: `none` takes the
+dimension out of the document, while a tier's `0` drops only the body — so a default render
+still shows `← bash [5 009 chars]` for a settled round. That line is where `isError` lives, and
+the `→` line records the intent rather than the outcome.
 
 ### It never drops a turn
 
-`--budget` walks a fixed ladder and says which rungs it used: tool results → thinking →
-argument values → repeated identical calls collapsed (`×3`) → prose by **age tier** (the last
-five prompts and three replies kept whole, the middle at 600–800 chars, the far past sketched
-at 200). Nothing is elided wholesale, because a transcript that drops turns is an abstract with
-an unnamed author, and the difference is invisible to a reader who wasn't there.
+`--budget` walks a fixed ladder and says which rungs it used, lowering tiers as it goes:
+tool results → thinking → argument values → repeated identical calls collapsed (`×3`) → prose,
+mid tier first (600–800 chars still reads as argument) → the far past sketched at 200. Nothing
+is elided wholesale, because a transcript that drops turns is an abstract with an unnamed
+author, and the difference is invisible to a reader who wasn't there.
 
-The recent exchange kept whole is the **floor**. Below it the document says
+The recent tier — five rounds, prompt and replies together — is the **floor**. Below it the document says
 `OVER budget: 2 728 vs 900 even fully degraded — narrow the range` rather than quietly
 producing something that looks like the session. Same honesty for explicit knobs: ask for
 `--results full` and the ladder keeps your results and reports the over-shoot; a silent override

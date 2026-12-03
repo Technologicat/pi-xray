@@ -170,6 +170,16 @@ second") is the documented use and should be the README's first example.
      collapse to `<N chars>` — 156 k → 97 k tokens on the 26 MB session, every path kept.
    - `--thinking` defaults to **off**: the out-loud content is the gist. A killed round prints a
      `⚠` line pointing at `pi-salvage` so the pointer survives the absence.
+5. **Done 2026-12-03: tiered caps**, filed the night it was asked for and built the next morning.
+   The prose-only age tiers became a property of every truncation dimension: a **cap** is
+   `{recent, mid, far}`, the tier is the distance of a *round* from the end of the branch, and a
+   bare number means the tiered form (`head:N` stays flat). Two commits on purpose — the mechanism
+   with defaults unchanged (58 green), then the defaults flipped to *what you'd type* (59 green).
+   Behaviour changes worth naming: the recent tier is five **rounds** whole rather than five
+   prompts plus three reply blocks — two rulers over one exchange, which is how half a pair could
+   get cut — so the ladder's floor rose by about two replies; and the default `results 200` is now
+   recent-only, so a settled round keeps `← bash [5 009 chars]` and no stump. `args` never reaches
+   0 in any tier, and `summaries` is not tierable; both carry their reasons in the code.
 
 ## Open questions
 

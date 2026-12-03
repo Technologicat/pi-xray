@@ -29,6 +29,16 @@ maia and pleione, documented in the README and marked in the brief. The cold-rea
 fixed 20 k for a 150 k session. Never dropping a turn is a feature the user endorsed explicitly;
 thinking defaults to off.
 
+**Tiered caps landed 2026-12-03 morning** (milestone-4 follow-up, now done). A cap is
+`{recent, mid, far}` answered per entry from the round's distance to the end of the branch; the
+grammar is `none | full | head:N | recent:N | N`, and **a bare N is the tiered form** — so
+`--thinking 400` means 400 chars where the reasoning is live and nothing where it has settled.
+Defaults are built through `parseCap`, i.e. the default *is* what you'd type: `results 200`
+(recent-only, so settled rounds show `← bash [5 009 chars]` and no stump), `args 240` (tiered,
+never 0), `thinking off`, `summaries 1200`, prose `full`. Two exceptions carry their reasons in
+comments — args keeps a floor because an operation without arguments is a different fact;
+summaries refuse `recent:` because a session holds a handful. 59 tests.
+
 **What is left in the milestone:** electra only (`git pull` + the three symlinks + remove the loose
 `recover-thinking`), and one optional cold-reader round-trip by a second model — the qualitative
 clause the mechanical test only approximates. Beyond that, the repo's open questions are in the

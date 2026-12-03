@@ -1240,3 +1240,34 @@ test("--thinking 400 keeps the reasoning where it is still live, and only there"
   assert.ok(flat.out.includes("THINK-2") && flat.out.includes("THINK-8"), "head:400 is everywhere");
   assert.match(flat.out, /thinking=400\*/);
 });
+
+test("tool output is read once: recent rounds keep a body, the settled past keeps its size", () => {
+  // The default, not a flag. A 5 KB log from two hundred rounds back is not made more
+  // informative by its first 200 characters, and the summary line already says what was
+  // there — so the settled past keeps `← bash [5 009 chars]` and no stump, while the last
+  // five rounds still show what the tool said. The error flag lives on that line, which is
+  // why the line survives a tier's zero rather than vanishing with the body.
+  const e = [header(), system("s1", null)];
+  let parent = "s1";
+  for (let i = 1; i <= 8; i++) {
+    const u = `u${i}`, a = `a${i}`, t = `t${i}`;
+    e.push(user(u, parent, `ask ${i}`, 10 + i * 3));
+    e.push(asst(a, u, { total: 500, sec: 10 + i * 3 + 1, text: `r${i}` }));
+    e.push(tool(t, a, `RESULT-${i} ` + "z".repeat(5000), 10 + i * 3 + 2));
+    parent = t;
+  }
+  const path = write("results.jsonl", e).path;
+  const r = runCli(TRANSCRIPT, ["--session", path]);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /results=recent:200/, "the default should read as a tier, not a bare number");
+  assert.ok(r.out.includes("RESULT-8"), "recent rounds keep the head of the output");
+  assert.ok(!r.out.includes("RESULT-1"), "the settled past should keep no body");
+  assert.match(r.out, /← bash \[5 009 chars\]/, "the size marker is what survives");
+  // Opting back in is the flat spelling, and it applies everywhere.
+  const flat = runCli(TRANSCRIPT, ["--session", path, "--results", "head:200"]);
+  assert.ok(flat.out.includes("RESULT-1") && flat.out.includes("RESULT-8"), "head:200 is everywhere");
+  // And `none` is the other question: the dimension leaves the document, size markers included.
+  const off = runCli(TRANSCRIPT, ["--session", path, "--results", "none"]);
+  assert.ok(!off.out.includes("← bash"), "none should remove the result lines entirely");
+  assert.ok(off.out.includes("→ bash("), "the calls themselves stay: they are not results");
+});

@@ -41,6 +41,17 @@ not a rewrite.
   for another entry point. Belongs in this repo by the same coupling argument as everything else
   here; pi packaging is a separate question (`docs/packages.md`).
 
+### `/ctx` as a pi extension, reusing `lib/context.mjs`
+The CLI reads the session JSONL, so a round in flight is invisible and the leaf is inferred from
+file order. A pi extension has neither limit — `ctx.sessionManager.getLeafId()` and the
+in-memory message list are the live values — and `docs/extensions.md` shows the command path.
+The compute core already takes plain data, so the extension is a renderer plus a `/ctx` command,
+not a rewrite.
+- **Why deferred:** the CLI covers the need today. Worth doing when the in-flight number
+  actually matters (long agentic turns), or when `/ctx` beats a shell round trip enough to pay
+  for another entry point. Belongs in this repo by the same coupling argument as everything else
+  here; pi packaging is a separate question (`docs/packages.md`).
+
 ### Tiered truncation: the age tiers should reach every knob — filed 2026-12-03
 `pi-transcript`'s ladder keeps the last five prompts and three replies whole and cuts the middle at
 600–800 chars, but the age tier exists **only for prose**: `--thinking`, `--results` and `--args` are

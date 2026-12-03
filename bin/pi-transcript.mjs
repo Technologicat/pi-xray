@@ -214,6 +214,26 @@ function parseCap(dim, spec, def) {
   fail(2, `cannot read ${t} for --${dim} as none|full|head[:N]|recent[:N]|N`);
 }
 
+/*
+ * The defaults, spelled through the same parser a user's flag goes through: results 200,
+ * args 240, thinking off, summaries 1200, prose full. Building them with parseCap rather than
+ * hand-writing cap objects means the default for a dimension *is* the value you get by typing
+ * that number — one rule for the tier policy instead of two that can drift apart.
+ *
+ * The visible consequence is worth stating because it changes what a plain render shows: by
+ * default the recent rounds keep their tool output and their argument prefixes, and the
+ * settled past keeps the operation, the error flag and the size instead of a stump of a 40 KB
+ * log. `--results head:200` is the flat form for anyone who wants the stump everywhere.
+ */
+const DEFAULT_CAPS = {
+  results: parseCap("results", "200", flat(0)),
+  args: parseCap("args", "240", flat(0)),
+  thinking: flat(0),
+  summaries: flat(1200),
+  user: flat(Infinity),
+  text: flat(Infinity),
+};
+
 /**
  * The tier of an entry, from how far its round sits from the end of the branch.
  *
@@ -306,14 +326,19 @@ function renderBranch(entries, opts, { on }) {
     }
 
     if (role === "toolResult") {
+      // A tier's 0 and the dimension's `none` are different questions: the first is "not its
+      // body", the second is "this dimension is not in the document". The one-line summary —
+      // which tool, whether it errored, how large the output was — survives a tier's zero,
+      // because the error flag and the size are recorded nowhere else: the `→` line is the
+      // intent, this is the outcome. Thinking gets no such treatment, and deliberately —
+      // there is nothing a far-past `thinking existed, 1 204 chars` line would tell a reader
+      // that is worth a line per round for two hundred rounds.
+      if (!opts.capAny("results")) continue;
       const rLim = opts.cap("results", e);
-      if (!rLim) continue;
-      // The size marker prints whatever the cap does: "there were 41 000 chars here" is a
-      // fact about the session, and it is what tells a reader that the absence below it is
-      // a policy rather than an empty result.
       const text = (m.content ?? []).filter((b) => b?.type === "text").map((b) => b.text).join("\n");
       out.push(`  ← ${m.toolName ?? "?"}${m.isError ? " ERROR" : ""} [${fmt(text.length)} chars]`
-        + (rLim === Infinity ? `\n${text}` : `\n  ${head(text, rLim).replace(/\n/g, "\n  ")}`));
+        + (rLim === Infinity ? `\n${text}`
+          : rLim > 0 ? `\n  ${head(text, rLim).replace(/\n/g, "\n  ")}` : ""));
       continue;
     }
 
@@ -706,12 +731,12 @@ async function main() {
   const baseKnobs = {
     tools: flags.tools && ["summary", "none", "full"].includes(flags.tools) ? flags.tools
       : flags.tools ? fail(2, `--tools wants summary|none|full`) : "summary",
-    results: parseCap("results", flags.results, flat(200)),
-    args: parseCap("args", flags.args, flat(240)),
-    thinking: parseCap("thinking", flags.thinking, flat(0)),
-    summaries: parseCap("summaries", flags.summaries, flat(1200)),
-    user: parseCap("user", flags.user, flat(Infinity)),
-    text: parseCap("text", flags.text, flat(Infinity)),
+    results: parseCap("results", flags.results, DEFAULT_CAPS.results),
+    args: parseCap("args", flags.args, DEFAULT_CAPS.args),
+    thinking: parseCap("thinking", flags.thinking, DEFAULT_CAPS.thinking),
+    summaries: parseCap("summaries", flags.summaries, DEFAULT_CAPS.summaries),
+    user: parseCap("user", flags.user, DEFAULT_CAPS.user),
+    text: parseCap("text", flags.text, DEFAULT_CAPS.text),
   };
   const explicit = new Set(["tools", "results", "args", "thinking", "summaries", "user", "text"]
     .filter((k) => flags[k] !== undefined));
