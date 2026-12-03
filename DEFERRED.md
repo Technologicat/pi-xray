@@ -7,18 +7,29 @@ Designs live in `briefs/`; this file holds pointers and everything not yet thoug
 
 ## Open
 
-### Register `ctx` as a pi *tool*, not just a command — filed 2026-12-03
-The user's framing, and the best argument this repo exists: the most valuable reader of a context
-readout is the model, because a model's sense of its own fill is prose-feel and can be off by tens
-of percent — invisibly, since a wrong estimate arrives with the same confidence as a right one.
-`/ctx` needs someone to type it; `pi.registerTool({name:"ctx_usage"})` would put it in the agent's
-schema. **Cost, stated:** a declared tool costs schema tokens every round of every session, and
-duplicates what bash already does at zero schema cost. **What bash cannot reach:** the live number
-— a round in flight has no file record, so only `ctx.getContextUsage()` sees it. Therefore the tool
-earns its tokens for mid-turn decisions, not for the press-on/compact/start-fresh call, which
-happens between rounds after the file is written; for that case the free version is a rule, and the
-rule is now in `~/.pi/agent/AGENTS.md` ("never estimate fill — read it"). Build it if mid-turn
-readouts turn out to matter: ~40 lines reusing `renderUsage`.
+### `ctx_usage` as a registered pi tool — decided against 2026-12-03; revisit on mid-turn need
+The agent-facing case is real — a model's felt sense of context fill is unreliable, so read it —
+but the user's ruling closes it: *"call a tool" includes also bash-ing out to `pi-ctx`.* The rule
+that makes that happen is in `~/.pi/agent/AGENTS.md`; the capability is already there.
+
+**Corrected price, because the first version of this item had it wrong** — and a wrong price in a
+file is how a settled decision gets re-opened for the wrong reason. pi-ai marks `cache_control` on
+the system prompt, the **last tool definition**, and the last text content, so a tool schema sits
+at the head of the **cached** prefix: re-sent every request, re-paid only on a cache miss. Measured
+at ~66 tokens (89 with one optional parameter) against a loadout already carrying pi's own tools.
+Local model, so no money in either case.
+
+**The real cost is the one-time loadout change:** pi keeps prompt and tool loadout in the
+transcript's first system message and appends deltas, and a transition a provider cannot represent
+gets a complete transcript checkpoint that invalidates the cached prefix — the whole-session refill
+the user watched on the m97 dashboard after `/reload`.
+
+**Trigger to revisit:** needing the number *within* a round rather than between rounds. The file
+lags the live value by roughly the current streaming message, which is why bash is enough today.
+
+**Upstream, outside this repo's boundary:** `toolExposure` is an MCP-only concept, so an extension
+tool cannot be codemode-only and zero-schema today. Extension tools reachable from codemode would
+make this decision free rather than near-free, and that is pi's call to make.
 
 ### Pi session log extractor — filed 2026-10-18, moved here 2026-12-01
 Moved from the `lmstudio_mcp` workspace `DEFERRED.md`, because the code it describes belongs to
