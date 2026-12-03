@@ -159,7 +159,25 @@ const dateMin = (ts) => String(ts ?? "").slice(0, 16).replace("T", " ");
  * keep enough to say what was done to what — an operation without its arguments is a
  * different fact, not a shorter one, so its past tiers have a floor rather than zero.
  */
-const RECENT_ROUNDS = 5;   // the last exchange and its context: kept as asked
+/*
+ * The recent tier is five rounds, and the number is worth its own comment because it looks
+ * arbitrary. It came from the first version's `KEEP_USER = 5` — "the last exchange and its
+ * immediate context" — which is a taste call. Here is the measurement behind keeping it:
+ *
+ * pi keeps `keepRecentTokens = 20 000` verbatim across a compaction. Over the twelve largest
+ * sessions on this machine, the rounds that fit inside that window are a median of **34** when
+ * a round is counted as its prose, and a median of **5** (range 1–11) when it is counted the
+ * way pi counts context — prose plus thinking plus tool output plus argument payloads. Five is
+ * the ruler that matches pi's, so the transcript's "kept whole" region is about what pi itself
+ * would still be holding.
+ *
+ * The honest caveat is the spread: 1 to 11 is not a tight cluster, because round size varies by
+ * an order of magnitude between a debugging crawl and a one-question-one-answer stretch. The
+ * alternative is to tier on tokens rather than rounds — the same 20 000, adaptive — which is
+ * ~15 lines of backward walk over rounds and makes the far tier rare on short sessions (where
+ * "everything is live" is the correct answer anyway).
+ */
+const RECENT_ROUNDS = 5;
 const FAR_ROUNDS = 20;     // this far back, the shape of the thing is enough
 
 const TIERS = ["recent", "mid", "far"];

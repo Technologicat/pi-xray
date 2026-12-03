@@ -373,7 +373,11 @@ CAP = none | full | head:N | recent:N | N        (a bare N is tiered)
 
 A cap is three numbers — `recent`, `mid`, `far` — and the tier is a property of the **round**:
 a user prompt and the replies it provoked, measured from the end of the branch. Five rounds are
-recent, twenty back and further is the far past, the middle is the argument that survived.
+recent, twenty back and further is the far past, the middle is the argument that survived. The
+five is anchored rather than chosen: pi keeps `keepRecentTokens = 20 000` verbatim across a
+compaction, and measured over this machine's twelve largest sessions, the rounds that fit in
+that window number a median of 5 when a round is counted the way pi counts it (prose, thinking,
+tool output, argument payloads) — a median of 34 if you count prose alone.
 Cutting a prompt and its answer on different rulers is what the unified tier fixes: half a
 pair misreads as a refusal.
 
