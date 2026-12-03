@@ -249,6 +249,43 @@ usual cause is the summary's own budget: each pass re-emits the *previous*
 summary in full and thinking is charged against the same 16 384-token output cap,
 so a long session dies at the output limit rather than at the window.
 
+## `/ctx` — the same readout inside pi
+
+`pi-ctx` reads the session file, which costs it two things: a round in flight is invisible
+(nothing has been written yet for the messages pi is already carrying), and the leaf has to be
+inferred from file order. This is a command in the process that owns both answers.
+
+```sh
+ln -s ~/Documents/koodit/pi-xray/ext/ctx.ts ~/.pi/agent/extensions/ctx.ts
+```
+
+```
+/ctx
+  gufo/flash-next · thinking=medium
+  217 119 tokens  ███████████████████░░░░░░░░░░░  82.8% of window
+  threshold 245 760 (window 262 144 − reserve 16 384) · headroom 28 641 · 88.3% of threshold
+  OK — hand `/compact` a size cap before the automatic pass does it for you
+  pi's own accounting: last round's usage, plus its estimate of the messages after it.
+```
+
+pi's status line already carries a readout — `68.2% / 262k (auto)` — which is share of the
+**window**. `/ctx` is the threshold-relative view that will not fit in a status line: headroom
+against `window − reserveTokens`, the number that predicts what pi will actually do next, plus
+the verdict and the move that goes with it. Both have a place; only one of them says what to do.
+
+**It recomputes nothing about tokens.** `ctx.getContextUsage()` is the value pi's own compaction
+check acts on — last round's provider usage plus pi's estimate of the messages that followed it,
+taken over pi's projection, and honest about the case where a compaction is the newest entry and
+nothing has answered since, which pi returns as `tokens: null` and this displays as *unknown*
+rather than as zero. What pi does not hand you is the threshold and the verdict, so those come
+from `statusOf` in `lib/context.mjs` — the same function `pi-ctx` calls, which is why `/ctx` and
+the CLI cannot show two vocabularies for one state.
+
+The invariant that keeps this safe to load inside a running pi: **the extension imports nothing
+from pi's package at runtime.** Its pi import is `import type`, erased — so no second copy of
+`calculateContextTokens` loads beside the one pi is running, and the whole command is testable
+against a fake `pi` (the test suite does exactly that).
+
 ## `pi-salvage` — recover the thinking of turns pi cut off
 
 When a round dies — per-turn output limit, a hand on Esc, a request that fell over — pi
