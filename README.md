@@ -12,7 +12,7 @@ silently.
   would send right now (`--context`).
 
 Repo and CLI names are deliberately different: the repo is `pi-xray`, the commands stay literal
-about what they do, so the installed name on `PATH` remains `pi-ctx`.
+about what they do, so what lands on `PATH` is `pi-ctx`, `pi-salvage` and `pi-transcript`.
 
 ---
 
@@ -45,12 +45,14 @@ gufo/flash-next  thinking=medium  session 01a231ee…
 
 ## Install
 
-Node ≥ 20 (whatever pi runs on). One file, no dependencies.
+Node ≥ 20 (whatever pi runs on). No dependencies; `bin/` holds the entry points, `lib/` the code
+they share.
 
 ```sh
 git clone git@github.com:Technologicat/pi-xray.git ~/Documents/koodit/pi-xray
-ln -s ~/Documents/koodit/pi-xray/bin/pi-ctx.mjs    ~/.pi/agent/bin/pi-ctx
-ln -s ~/Documents/koodit/pi-xray/bin/pi-salvage.mjs ~/.pi/agent/bin/pi-salvage
+ln -s ~/Documents/koodit/pi-xray/bin/pi-ctx.mjs       ~/.pi/agent/bin/pi-ctx
+ln -s ~/Documents/koodit/pi-xray/bin/pi-salvage.mjs   ~/.pi/agent/bin/pi-salvage
+ln -s ~/Documents/koodit/pi-xray/bin/pi-transcript.mjs ~/.pi/agent/bin/pi-transcript
 ```
 
 One symlink per tool: `bin/` holds the entry points, `lib/` the shared reader and
@@ -58,8 +60,8 @@ accounting. The installed name comes from the symlink, so the `.mjs` (which Node
 to read the file as ESM rather than CommonJS) is never typed.
 
 Inside pi this needs no `PATH` edit: pi prepends its agent `bin/` directory to
-`PATH` for every shell command it runs (`utils/shell.js`, `getShellEnv`), so
-`pi-ctx` is available to the agent immediately — and it picks up
+`PATH` for every shell command it runs (`utils/shell.js`, `getShellEnv`), so all
+three are available to the agent immediately — and they pick up
 `$PI_SESSION_FILE`, which names the session you are typing in.
 
 In a plain shell outside pi that directory is usually not on `PATH`, so either
@@ -127,8 +129,8 @@ compaction entry after it, which is the wedge the next section is about.
 
 ## Layout
 
-`bin/pi-ctx.mjs` is the CLI: argument parsing, the renderers, and the only place that
-exits the process. The parts worth importing live beside it.
+Each `bin/` file is a CLI: argument parsing, its renderers, and the only place in its own tool
+that exits the process. The parts worth importing live beside them.
 
 | module | holds | never holds |
 |---|---|---|
@@ -136,6 +138,7 @@ exits the process. The parts worth importing live beside it.
 | `lib/context.mjs` | the token accounting, imported from pi; the compaction threshold; model metadata; `statusOf` | the CLI; any guess at a number pi already computes |
 | `lib/format.mjs` | number groups, bars, relative time | any knowledge of sessions (it is a leaf) |
 | `bin/pi-salvage.mjs` | the killed-turn listing and dump, plus the branch column | an import of pi — it needs none |
+| `bin/pi-transcript.mjs` | the chat render, the budget ladder, and `--context` via pi's own projection | a second discovery rule, reader, or tree walk |
 
 The arrows go one way — **no library imports the CLI** — and a test pins that, in the
 same way it pins the encoding: the reason for the split is that `pi-salvage` and
@@ -146,6 +149,11 @@ tools back into three copies of the same code.
 `pi-salvage` is the proof the split pays: it imports `session` and `format` and stops there.
 No pi import at all, so a pi upgrade that moves the accounting modules cannot break recovery,
 and it starts without touching the 20 MB of pi's code the readout loads.
+
+`pi-transcript` shows where the line sits rather than arguing for it: it imports `session`,
+`context` and `format`, and reaches into pi exactly once — `buildSessionProjection`, in
+`--context` — because there the whole point is to send what pi would send. Transcript mode works
+from the file alone, so an archived session renders with no pi installed.
 
 Tests import through `bin/pi-ctx.mjs`'s re-exports (the public surface), so moving a function
 between modules is a refactor rather than a breaking change; the library surface itself is
@@ -399,9 +407,19 @@ own *code*. Two conventions worth knowing before adding one:
 - **The `pi-salvage` ↔ legacy comparisons SKIP where `python3` is absent**, and the report
   shows the skip. A comparison that quietly stops running is worse than one that is loudly
   skipped.
+- **Cross-tool agreement, on the same fixture.** `pi-transcript --context` must report the same
+  `tokens` and the same `usage_round_id` as `pi-ctx --json`. Two tools describing different rounds
+  as *now* is indistinguishable from a session behaving oddly, so the word is pinned numerically.
+- **Degradation is tested with markers, not with size.** Every prompt and reply in the transcript
+  fixture carries a token that must survive the ladder, so a render that got small by dropping
+  turns fails — which is the one failure mode a summarising tool must not have, and a byte count
+  cannot see it.
+- **A large render must survive a pipe.** Something over 64 KiB is rendered twice, to a pipe and to
+  `-o`, and compared. `process.exit()` truncated the pipe at exactly 65 536 bytes *with exit status
+  0*; a terminal is synchronous, so no amount of smoke-testing by hand would show it.
 
 ```sh
-node --test test.mjs        # 28 tests, ~3.2s
+node --test test.mjs        # 51 tests, ~6.2s
 ```
 
 The suite is the specification, not a safety net: each test states a rule the
@@ -410,8 +428,8 @@ the test asserts **agreement with pi's function** (`shouldCompact`,
 `estimateContextTokens`, `getDefaultSessionDir`) rather than a copied number, so
 it cannot go stale quietly when pi moves. Fixtures are synthetic session JSONL in
 a temp dir — the cases worth pinning (all-zero usage, a compaction mid-tree, a
-half-written final line, two branch tips, a mid-session model change) are rare
-and unalignable in real files. Model windows come from a fixture `models.json`
+half-written final line, two branch tips, a mid-session model change, a killed round, three
+identical tool calls, a range that selects nothing) are rare and unalignable in real files. Model windows come from a fixture `models.json`
 via `--agent-dir`, so the suite never reads `~/.pi/agent`.
 
 Two properties worth naming:

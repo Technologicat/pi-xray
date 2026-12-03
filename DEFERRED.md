@@ -7,19 +7,6 @@ Designs live in `briefs/`; this file holds pointers and everything not yet thoug
 
 ## Open
 
-### Build the milestone: three tools, one core — 3 of 4 done
-**[`briefs/pi-xray.md`](briefs/pi-xray.md)** — design settled 2026-12-01; building 2026-12-02.
-**Done:** rename `pi-ctx` → `pi-xray` (GitHub, fleet table, docs, symlinks); the library split
-(`lib/session.mjs`, `lib/context.mjs`, `lib/format.mjs`) — 33 tests, byte-identical output, and two
-pre-existing defects found by the new tests (a session-dir env var pi never defined; `cwd` encoded
-raw). Full notes in the brief.
-**Remaining:** `pi-transcript` — the extractor, milestone 4, exit test being the cold-reader
-test in the brief (a ~150k session under a 20k budget) and `--context` agreeing with `pi-ctx` about
-which round the reading comes from.
-`recover-thinking` → `bin/pi-salvage` (unversioned today); build `pi-transcript` (the cold-reader
-path: session logs small enough to discuss in another frontend). Exit tests per milestone in the
-brief.
-
 ### Pi session log extractor — filed 2026-10-18, moved here 2026-12-01
 Moved from the `lmstudio_mcp` workspace `DEFERRED.md`, because the code it describes belongs to
 this repo, not to the artifact workspace. Original wording kept where it still holds.
@@ -54,9 +41,15 @@ not a rewrite.
   for another entry point. Belongs in this repo by the same coupling argument as everything else
   here; pi packaging is a separate question (`docs/packages.md`).
 
-### `pi-transcript` should reuse the reader, not re-read
-Milestone 2 made `lib/session.mjs` importable on purpose: the extractor wants the tolerant JSONL
-reader, the tree walk and the same branch inference `pi-ctx` uses, so the three tools cannot disagree
-about which rounds happened. If that milestone starts re-implementing any of it, the split has
-failed and the fact is worth saying out loud.
+### Tiered truncation: the age tiers should reach every knob — filed 2026-12-03
+`pi-transcript`'s ladder keeps the last five prompts and three replies whole and cuts the middle at
+600–800 chars, but the age tier exists **only for prose**: `--thinking`, `--results` and `--args` are
+flat caps. The symmetry tell says one dimension having age-awareness while four do not is where the
+last edit happened to land, not a design. Proposed shape is *one spec, not five knobs*: accept
+`recent:400`-style values on any of `--thinking/--results/--args/--user/--text`, and express the
+ladder's own tiers in that vocabulary, so a reader can write out what the ladder does by hand.
+**Why deferred:** the ladder's defaults serve the use today, and the ask wants a real session where
+reasoning from the far past is wanted and 400 chars of it is just noise. Exit test: a fixture where
+recent rounds keep thinking heads and far rounds drop them, and explicit `--thinking full` still
+beats the tier.
 
