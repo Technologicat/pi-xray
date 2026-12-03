@@ -38,8 +38,10 @@
  * and dropping them entirely is steps 1 and 2 rather than a slow squeeze of everything.
  *
  * Knobs (defaults in parentheses): `--tools summary|none|full` (`summary`),
- * `--results head:200|none|full` (`head:200`), `--args 240|full` (`240`),
- * `--thinking off|head:400|full` (`off`), `--summaries head:1200|none|full` (`head:1200`).
+ * `--results`, `--args`, `--thinking`, `--user`, `--text` and `--summaries` all take a
+ * **cap**: `none | full | head:N | recent:N | N`, where a bare `N` is tiered by age — N chars
+ * while the round is live, and past that whatever the dimension is still worth reading. The
+ * defaults are `results 200`, `args 240`, `thinking off`, `summaries 1200`, prose full.
  * An explicit knob disables the ladder for that dimension: ask for `--results full` and
  * the tool tells you when the result no longer fits instead of lying about it.
  *
@@ -138,22 +140,102 @@ const dateMin = (ts) => String(ts ?? "").slice(0, 16).replace("T", " ");
 // Knob parsing
 // ---------------------------------------------------------------------------
 
-/**
- * `none | full | head | head:400` → `none | Infinity | 400`.
+/*
+ * A **cap** answers "how many characters of this entry?" — and the honest answer depends on
+ * how old the entry is, so a cap is a function of age tier rather than a number.
  *
- * Parsed to a *number of characters* where Infinity means "everything", so the renderer
- * has one kind of policy to apply rather than branching on three words at every use
- * site. The words stay at the surface, where they are typed.
+ * Three tiers, one rule for every dimension. A tier is a property of the *round* — a user
+ * prompt and everything up to the next one — measured from the end of the branch being
+ * rendered. One rule rather than one per dimension because "how old is this?" must not have
+ * five answers in the same document: a call that reads as recent for its arguments and as
+ * far past for its thinking is exactly what per-dimension thresholds drift into, and nothing
+ * in the output would show it.
+ *
+ * Caps are monotone — older text is never longer than newer — which is what lets `recent:400`
+ * mean "400 where it is live" without each dimension inventing a tail. The tail comes from
+ * PAST: what a dimension keeps once a round is no longer live. Thinking and tool output keep
+ * nothing, because the draft and the observation were for the moment of use. Prose keeps a
+ * sketch, because an empty prompt is a hole in the record rather than a small one. Arguments
+ * keep enough to say what was done to what — an operation without its arguments is a
+ * different fact, not a shorter one, so its past tiers have a floor rather than zero.
  */
-function parseSize(spec, def, { allowHead = true } = {}) {
+const RECENT_ROUNDS = 5;   // the last exchange and its context: kept as asked
+const FAR_ROUNDS = 20;     // this far back, the shape of the thing is enough
+
+const TIERS = ["recent", "mid", "far"];
+const flat = (n) => ({ recent: n, mid: n, far: n });
+/** Clamp so no tier exceeds the one before it. Every cap in the program is built through here. */
+const mono = ([r, m, f]) => ({ recent: r, mid: Math.min(r, m), far: Math.min(Math.min(r, m), f) });
+const anyCap = (c) => TIERS.some((t) => c[t] > 0);
+const lower = (c, t) => mono([Math.min(c.recent, t.recent), Math.min(c.mid, t.mid), Math.min(c.far, t.far)]);
+const lowers = (c, t) => TIERS.some((t2) => t[t2] < c[t2]);
+
+/** What a dimension keeps once a round is past live. `null` = the dimension is not tiered. */
+const PAST = {
+  thinking: flat(0),
+  results: flat(0),
+  user: mono([Infinity, 800, 200]),
+  text: mono([Infinity, 600, 200]),
+  args: mono([Infinity, 120, 60]),
+  summaries: null,
+};
+
+/**
+ * `none | full | head[:N] | recent[:N] | N` → a cap.
+ *
+ * A bare number is **tiered**: `--thinking 400` means 400 chars of thinking where the
+ * reasoning is still live, and none where it has settled. That is the shape the user asked
+ * for when they pointed out that far-past reasoning at 400 chars is noise in essentially
+ * every session — the tiered form is the default meaning, not a variant that has to earn
+ * its keep. `head:400` stays as the flat form for a sketch everywhere, `full` is everything,
+ * and `recent:N` is the bare number spelled out.
+ *
+ * `summaries` is the one dimension that is not tiered, and the reason is countable: a session
+ * holds a handful of compaction summaries, each a boundary a reader needs in sequence, so
+ * tiering them cannot save anything worth the exception.
+ */
+function parseCap(dim, spec, def) {
   if (spec === undefined) return def;
-  const s = String(spec);
-  if (s === "none") return 0;
-  if (s === "full") return Infinity;
-  const m = /^head(?::(\d+))?$/.exec(s);
-  if (m) return allowHead ? (m[1] ? Number(m[1]) : def) : def;
-  if (/^\d+$/.test(s)) return Number(s);
-  fail(2, `cannot read ${s} as none|full|head[:N]`);
+  const t = String(spec);
+  if (t === "none" || t === "off" || t === "0") return flat(0);
+  if (t === "full") return flat(Infinity);
+  const h = /^head(?::(\d+))?$/.exec(t);
+  if (h) return h[1] ? flat(Number(h[1])) : def;
+  const r = /^recent(?::(\d+))?$/.exec(t);
+  if (r) {
+    if (!PAST[dim]) fail(2, `--${dim} is not tiered — a session holds a handful of these.`
+      + ` Use none|full|head[:N]|N.`);
+    return mono([r[1] ? Number(r[1]) : def.recent, PAST[dim].mid, PAST[dim].far]);
+  }
+  if (/^\d+$/.test(t)) {
+    const n = Number(t);
+    return PAST[dim] ? mono([n, PAST[dim].mid, PAST[dim].far]) : flat(n);
+  }
+  fail(2, `cannot read ${t} for --${dim} as none|full|head[:N]|recent[:N]|N`);
+}
+
+/**
+ * The tier of an entry, from how far its round sits from the end of the branch.
+ *
+ * Rounds are counted in user prompts, so a prompt and the replies it provoked share a
+ * tier: they are one exchange, and cutting an answer while keeping its question — or the
+ * other way round — would leave a pair that misreads as a refusal.
+ */
+function tierOf(entries) {
+  let rank = -1;
+  const rankOf = new Map();
+  for (const e of entries) {
+    const role = e.type === "message" ? e.message?.role : null;
+    if (role === "user") rank += 1;
+    if (role === "user" || role === "assistant" || role === "toolResult") rankOf.set(e.id, Math.max(rank, 0));
+  }
+  const last = Math.max(rank, 0);
+  return (id) => {
+    const r = rankOf.get(id);
+    if (r === undefined) return "far";      // outside any round: as past as this tool cares
+    const back = last - r;
+    return back < RECENT_ROUNDS ? "recent" : back >= FAR_ROUNDS ? "far" : "mid";
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -184,7 +266,8 @@ function renderBranch(entries, opts, { on }) {
       out.push(`\n⟪ compaction ${hhmmss(e.timestamp)} — ${fmt(e.tokensBefore)} tokens before,`
         + ` keeping from ${String(e.firstKeptEntryId ?? "?").slice(0, 8)}`
         + (on ? ` [${on}]` : "") + " ⟫");
-      if (k.summaries && e.summary) out.push(head(e.summary, k.summaries));
+      const sLim = opts.cap("summaries", e);
+      if (sLim && e.summary) out.push(head(e.summary, sLim));
       continue;
     }
     if (e.type === "model_change") {
@@ -218,15 +301,19 @@ function renderBranch(entries, opts, { on }) {
     if (role === "user") {
       const text = (m.content ?? []).filter((b) => b?.type === "text").map((b) => b.text).join("\n");
       out.push(`\n## ${hhmmss(e.timestamp)} user${on ? ` [${on}]` : ""}`);
-      out.push(head(text, opts.userLimit(e)));
+      out.push(head(text, opts.cap("user", e)));
       continue;
     }
 
     if (role === "toolResult") {
-      if (!k.results) continue;
+      const rLim = opts.cap("results", e);
+      if (!rLim) continue;
+      // The size marker prints whatever the cap does: "there were 41 000 chars here" is a
+      // fact about the session, and it is what tells a reader that the absence below it is
+      // a policy rather than an empty result.
       const text = (m.content ?? []).filter((b) => b?.type === "text").map((b) => b.text).join("\n");
       out.push(`  ← ${m.toolName ?? "?"}${m.isError ? " ERROR" : ""} [${fmt(text.length)} chars]`
-        + (k.results === Infinity ? `\n${text}` : `\n  ${head(text, k.results).replace(/\n/g, "\n  ")}`));
+        + (rLim === Infinity ? `\n${text}` : `\n  ${head(text, rLim).replace(/\n/g, "\n  ")}`));
       continue;
     }
 
@@ -241,21 +328,24 @@ function renderBranch(entries, opts, { on }) {
       } else if (m.stopReason && ["length", "aborted", "error"].includes(m.stopReason)) {
         // A killed round is a fact a cold reader must see, or the transcript reads as a
         // clean exchange that simply moved on.
-        out.push(`    ⚠ round ${m.stopReason}${k.thinking || k.text ? "" : " (its thinking is in pi-salvage)"}`);
+        out.push(`    ⚠ round ${m.stopReason}`
+          + (opts.cap("thinking", e) || opts.cap("text", e) ? "" : " (its thinking is in pi-salvage)"));
       }
 
       for (const b of m.content ?? []) {
         if (!b || typeof b !== "object") continue;
         if (b.type === "thinking") {
-          if (!k.thinking || !b.thinking) continue;
-          out.push(`    · thinking: ${head(b.thinking, k.thinking).replace(/\n/g, "\n      ")}`);
+          const tLim = opts.cap("thinking", e);
+          if (!tLim || !b.thinking) continue;
+          out.push(`    · thinking: ${head(b.thinking, tLim).replace(/\n/g, "\n      ")}`);
         } else if (b.type === "text") {
-          if (b.text) out.push(head(b.text, opts.textLimit(e)));
+          if (b.text) out.push(head(b.text, opts.cap("text", e)));
         } else if (b.type === "toolCall" || b.type === "tool_use") {
           if (k.tools === "none") continue;
           const name = b.name ?? "?";
-          const argStr = compactArgs(b.arguments ?? b.input, k.args,
-            { elidePayload: k.args !== Infinity });
+          const aLim = opts.cap("args", e);
+          const argStr = compactArgs(b.arguments ?? b.input, aLim,
+            { elidePayload: aLim !== Infinity });
           const line = `  → ${name}(${argStr})`;
           // A retry loop is one fact, not twenty. Identical calls (name and arguments
           // alike) print once, with ×N on that line — annotated afterwards, because the
@@ -381,6 +471,12 @@ function docHeader(path, entries, opts, stats) {
   L.push(`# tools=${opts.knobText.tools} results=${opts.knobText.results}`
     + ` args=${opts.knobText.args} thinking=${opts.knobText.thinking}`
     + ` summaries=${opts.knobText.summaries}`);
+  // The prose caps get a line of their own, and only when they bite: a default render keeps
+  // every word, and printing "full" five times a line trains the reader to skim the part
+  // that occasionally matters.
+  const prose = [["user", opts.knobText.user], ["text", opts.knobText.text]]
+    .filter(([, v]) => v && v !== "full").map(([n, v]) => `${n}=${v}`);
+  if (prose.length) L.push(`# prose: ${prose.join(" ")} (recent ${RECENT_ROUNDS} rounds kept as asked)`);
   if (stats?.rangeNote) L.push(`# range: ${stats.rangeNote} — other turns exist in the session`);
   if (stats?.fitNote) L.push(`# ${stats.fitNote}`);
   return L.join("\n");
@@ -391,101 +487,94 @@ function docHeader(path, entries, opts, stats) {
 // ---------------------------------------------------------------------------
 
 /*
- * Ordered degradation. Each step names what it costs in the fit note, because a
- * document that quietly shrank is a document someone will later mistake for the whole
- * exchange. Cumulative: step 4 implies 1–3 already applied.
+ * Ordered degradation. Each step names what it costs in the fit note, because a document
+ * that quietly shrank is a document someone will later mistake for the whole exchange.
+ * Cumulative: step 4 implies 1-3 already applied.
  *
  * The order is by "least missed by a cold reader", not by bytes saved. Tool results are
- * first because they are the largest single class and the model's *observations*, not
- * its claims; thinking second because it is the draft, and `pi-salvage` exists for the
- * case where the draft is the point; argument values third because the name plus a
- * prefix of the arguments still says what was done to what. Only then does the ladder
- * touch prose, oldest first, keeping the recent turns whole — the end of a session is
- * where the answer lives.
+ * first because they are the largest single class and the model's *observations*, not its
+ * claims; thinking second because it is the draft, and `pi-salvage` exists for the case
+ * where the draft is the point; argument values third because the name plus a prefix of the
+ * arguments still says what was done to what. Only then does the ladder touch prose, oldest
+ * first: the middle of a session keeps its argument at 600-800 chars, and the far past is
+ * sketched at 200 — a sketch is still the model's own words, where a summary would be a
+ * second document with an author. Nothing is dropped at any tier: a transcript that elides
+ * whole turns stops being the record, and the difference is invisible to a reader who
+ * wasn't there.
+ *
+ * A rung lowers *tiers*, in the same vocabulary the flags speak, so the fit note, the header
+ * and the command line all describe one thing and a reader can type what the tool did. What
+ * a rung never does is touch a dimension the user set: see fitDocument.
  */
 const LADDER = [
-  { key: "results", applies: (k) => k.results > 0, apply: (k) => { k.results = 0; },
+  { key: "results", applies: (k) => anyCap(k.results), apply: (k) => { k.results = flat(0); },
     note: "tool results dropped" },
-  { key: "thinking", applies: (k) => k.thinking > 0, apply: (k) => { k.thinking = 0; },
+  { key: "thinking", applies: (k) => anyCap(k.thinking), apply: (k) => { k.thinking = flat(0); },
     note: "thinking dropped" },
-  { key: "args", applies: (k) => k.args > 80, apply: (k) => { k.args = 80; },
+  { key: "args", applies: (k) => lowers(k.args, flat(80)), apply: (k) => { k.args = lower(k.args, flat(80)); },
     note: "argument values capped at 80 chars" },
   { key: "dedup", applies: () => true, apply: (k, st) => { st.dedup = true; },
     note: "repeated identical tool calls collapsed (×N)" },
-  { key: "args2", applies: (k) => k.args > 40, apply: (k) => { k.args = 40; },
+  { key: "args2", applies: (k) => lowers(k.args, flat(40)), apply: (k) => { k.args = lower(k.args, flat(40)); },
     note: "argument values capped at 40 chars" },
-  { key: "user", applies: () => true, apply: (k, st) => { st.truncUser = true; },
-    note: "older user prompts → 800 chars" },
-  { key: "text", applies: () => true, apply: (k, st) => { st.truncText = true; },
-    note: "older assistant text → 600 chars" },
-  { key: "far", applies: () => true, apply: (k, st) => { st.farUser = true; st.farText = true; },
-    note: "far past sketched at 200 chars" },
+  { key: "user", applies: (k) => lowers(k.user, mono([Infinity, 800, 800])),
+    apply: (k) => { k.user = lower(k.user, mono([Infinity, 800, 800])); },
+    note: `prompts past the last ${RECENT_ROUNDS} rounds capped at 800 chars` },
+  { key: "text", applies: (k) => lowers(k.text, mono([Infinity, 600, 600])),
+    apply: (k) => { k.text = lower(k.text, mono([Infinity, 600, 600])); },
+    note: `replies past the last ${RECENT_ROUNDS} rounds capped at 600 chars` },
+  { key: "far",
+    applies: (k) => lowers(k.user, mono([Infinity, Infinity, 200])) || lowers(k.text, mono([Infinity, Infinity, 200])),
+    apply: (k) => {
+      k.user = lower(k.user, mono([Infinity, Infinity, 200]));
+      k.text = lower(k.text, mono([Infinity, Infinity, 200]));
+    },
+    note: `far past (${FAR_ROUNDS}+ rounds back) sketched at 200 chars` },
 ];
 
-// How many recent turns the prose steps leave alone. Five prompts and three rounds: the
-// last exchange and its immediate context, which is what a reader must have verbatim to
-// know what the session concluded.
-const KEEP_USER = 5;
-const KEEP_TEXT = 3;
-
-/*
- * Two age tiers, because "older" is not one category. A session's middle is where the
- * reasoning that survived lives — 600 chars of it still reads as argument. Its far past is
- * where the settled decisions live, and by then the *shape* is enough: who asked for what,
- * what the reply claimed, in what order. So the far tier sketches (200 chars) rather than
- * summarising — a sketch is still the model's own words, and a summary would be a second
- * document with an author.
- *
- * Nothing is dropped at either tier. That is the load-bearing part of the design: a
- * transcript that elides whole turns stops being the record and becomes an abstract, and
- * the difference is invisible to a reader who wasn't there.
- */
-const TIER_MID = { user: 800, text: 600 };
-const TIER_FAR = { user: 200, text: 200 };
-// The far tier starts this far back: 20 prompts / 15 rounds before the end is "past".
-const FAR_USER = 20;
-const FAR_TEXT = 15;
-
 /**
- * Build the render options for one attempt, and the id sets the "older…" limits consult.
+ * Build the render options for one attempt.
  *
- * The sets are computed from the rendered branch rather than from the whole file: on
- * `--branches`, "the last five prompts" means five on the branch being read, not five
- * scattered across tips, and a truncated recent prompt on the live branch is exactly the
- * mistake the constant exists to prevent.
+ * Caps are answered per entry at render time — `opts.cap("text", e)` — because a tier is a
+ * property of the branch being rendered: on `--branches`, "the last five rounds" means five
+ * on *this* branch, not five scattered across tips, and truncating a recent prompt on the
+ * live branch is exactly the mistake the recent tier exists to prevent. It also keeps one
+ * opts object valid across ladder attempts: the ladder replaces caps, the tier map does not
+ * move between them.
  */
-const k0 = (v) => (v === undefined ? Infinity : v);
-
-function makeOpts(knobs, entries, explicit, state = { truncUser: false, truncText: false, dedup: false, farUser: false, farText: false }) {
-  const msgs = entries.filter((e) => e.type === "message");
-  const userIds = msgs.filter((e) => e.message?.role === "user").map((e) => e.id);
-  const asstIds = msgs.filter((e) => e.message?.role === "assistant").map((e) => e.id);
-  const opts = {
+function makeOpts(knobs, entries, explicit, state = { dedup: false }) {
+  const tier = tierOf(entries);
+  return {
     knobs,
     explicit,
     state,
-    // The limit functions answer "how much of this turn?", returning Infinity for the
-    // recent tier. They read the ladder's flags off `state` at render time, so one opts
-    // object stays valid across attempts.
-    userLimit: (e) => (!state.truncUser || userIds.slice(-KEEP_USER).includes(e.id))
-      ? k0(knobs.user)
-      : (state.farUser && !userIds.slice(-FAR_USER).includes(e.id)
-        ? Math.min(k0(knobs.user), TIER_FAR.user)
-        : Math.min(k0(knobs.user), TIER_MID.user)),
-    textLimit: (e) => (!state.truncText || asstIds.slice(-KEEP_TEXT).includes(e.id))
-      ? k0(knobs.text)
-      : (state.farText && !asstIds.slice(-FAR_TEXT).includes(e.id)
-        ? Math.min(k0(knobs.text), TIER_FAR.text)
-        : Math.min(k0(knobs.text), TIER_MID.text)),
-    olderUserLimit: (e) => state.truncUser && !userIds.slice(-KEEP_USER).includes(e.id),
-    olderTextLimit: (e) => state.truncText && !asstIds.slice(-KEEP_TEXT).includes(e.id),
+    tier,
+    /** How many characters of this dimension, for this entry? Infinity is all of it. */
+    cap: (dim, e) => {
+      const c = knobs[dim];
+      return c === undefined ? Infinity : c[tier(e.id)];
+    },
+    /** Would any part of this dimension print? For the "where did it go?" notes. */
+    capAny: (dim) => (knobs[dim] === undefined ? true : anyCap(knobs[dim])),
   };
-  return opts;
 }
 
+/**
+ * A cap printed in the vocabulary the flags accept: `full`, `none`, a bare number when all
+ * three tiers agree, `recent:N` when the past keeps nothing, `N/M/F` when they differ. The
+ * `*` marks a dimension the user set and the ladder therefore never touched — the header has
+ * to distinguish "the tool chose this" from "you asked for this", because that difference is
+ * the explanation of the document's size.
+ */
+const capText = (c) => {
+  const one = (n) => (n === Infinity ? "full" : n === 0 ? "none" : String(n));
+  if (c.recent === c.mid && c.mid === c.far) return one(c.recent);
+  if (c.mid === 0 && c.far === 0) return `recent:${one(c.recent)}`;
+  return `${one(c.recent)}/${one(c.mid)}/${one(c.far)}`;
+};
 const knobText = (k, explicit, key) => {
   const v = k[key];
-  const base = v === Infinity ? "full" : v === 0 ? "none" : String(v);
+  const base = typeof v === "string" ? v : capText(v);
   return explicit.has(key) ? `${base}*` : base;
 };
 
@@ -499,7 +588,7 @@ function fitDocument(entries, baseKnobs, explicit, budget, render) {
   // object per attempt would mean step 5 silently un-applying step 4 — the render would
   // grow again exactly when it was supposed to shrink, and the loop would only terminate
   // by running out of steps.
-  const state = { truncUser: false, truncText: false, dedup: false };
+  const state = { dedup: false };
   const applied = [];
   let attempt = 0;
   while (true) {
@@ -577,11 +666,18 @@ const HELP = `pi-transcript — a pi session as a chat worth reading
   pi-transcript -o out.md       write to a file
 
   --tools summary|none|full     tool calls (summary: one line each)
-  --results head:200|none|full  tool output
-  --args 240|full               tool-call argument values
-  --thinking off|head:400|full  thinking blocks
-  --summaries head:1200|none|full   compaction summaries
-  --user full|N  --text full|N      caps on prompt / reply text (the ladder's tiers)
+  --tools summary|none|full     tool calls (default: one line each)
+  --results CAP  tool output      (default 200)
+  --args CAP     argument values  (default 240, payload keys elided)
+  --thinking CAP thinking blocks  (default off — the out-loud text is the gist)
+  --user CAP   --text CAP   prompt / reply text
+  --summaries CAP   compaction summaries (not tierable: a session holds a handful)
+
+  CAP = none | full | head:N | recent:N | N, where a bare N is tiered: N chars through the
+  last 5 rounds, and past that whatever the dimension is still worth reading — nothing for
+  thinking and tool output, a sketch for prose (800 prompts / 600 replies, then 200), and
+  enough to say what was done to what for arguments (120 / 60). head:N is the flat form:
+  the same N everywhere, including where it no longer says anything.
   --turns N           render the last N user turns only (a range, not a summary)
                       (--last keeps its pi-ctx meaning: newest session, not N of anything)
   --since WHEN        render from WHEN on: 2026-11-26, 2026-11-26T08:00, or -6h / -3d
@@ -610,12 +706,12 @@ async function main() {
   const baseKnobs = {
     tools: flags.tools && ["summary", "none", "full"].includes(flags.tools) ? flags.tools
       : flags.tools ? fail(2, `--tools wants summary|none|full`) : "summary",
-    results: parseSize(flags.results, 200),
-    args: parseSize(flags.args, 240, { allowHead: false }),
-    thinking: parseSize(flags.thinking, 0),
-    summaries: parseSize(flags.summaries, 1200),
-    user: parseSize(flags.user, Infinity, { allowHead: false }),
-    text: parseSize(flags.text, Infinity, { allowHead: false }),
+    results: parseCap("results", flags.results, flat(200)),
+    args: parseCap("args", flags.args, flat(240)),
+    thinking: parseCap("thinking", flags.thinking, flat(0)),
+    summaries: parseCap("summaries", flags.summaries, flat(1200)),
+    user: parseCap("user", flags.user, flat(Infinity)),
+    text: parseCap("text", flags.text, flat(Infinity)),
   };
   const explicit = new Set(["tools", "results", "args", "thinking", "summaries", "user", "text"]
     .filter((k) => flags[k] !== undefined));
@@ -664,7 +760,8 @@ async function main() {
       const { body, knobs, tokens, fitNote } = fitDocument(projected, baseKnobs, explicit, budget, render);
       const kText = { tools: knobText(knobs, explicit, "tools"), results: knobText(knobs, explicit, "results"),
         args: knobText(knobs, explicit, "args"), thinking: knobText(knobs, explicit, "thinking"),
-        summaries: knobText(knobs, explicit, "summaries") };
+        summaries: knobText(knobs, explicit, "summaries"),
+        user: knobText(knobs, explicit, "user"), text: knobText(knobs, explicit, "text") };
       docs.push([
         `# context of ${path}`,
         `# session ${String(headerId(path, entries) ?? "").slice(0, 8)} · cwd ${entries[0]?.cwd ?? "?"}`,
@@ -702,6 +799,7 @@ async function main() {
       tools: knobText(knobs, explicit, "tools"), results: knobText(knobs, explicit, "results"),
       args: knobText(knobs, explicit, "args"), thinking: knobText(knobs, explicit, "thinking"),
       summaries: knobText(knobs, explicit, "summaries"),
+      user: knobText(knobs, explicit, "user"), text: knobText(knobs, explicit, "text"),
     };
     const rangeNote = scopeRange(branchOf(entries, flags.leaf ? flags.leaf : undefined), flags).note;
     const header = docHeader(path, entries,
@@ -755,4 +853,9 @@ if (IS_MAIN) {
   });
 }
 
-export { renderBranch, branchesToRender, docHeader, estTokens, compactArgs, head, parseSize };
+// Exported for the tests: renderBranch and makeOpts are the internal API a test should build
+// rather than hand-roll, and the cap helpers are the semantics worth pinning.
+export {
+  renderBranch, branchesToRender, docHeader, estTokens, compactArgs, head,
+  parseCap, makeOpts, flat, mono, tierOf, capText, RECENT_ROUNDS, FAR_ROUNDS,
+};

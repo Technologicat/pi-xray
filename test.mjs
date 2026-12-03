@@ -950,22 +950,24 @@ test("the budget is honored, and the document says which steps it took", () => {
   const path = transcriptFixture();
   const full = runCli(TRANSCRIPT, ["--session", path]);
   assert.equal(full.code, 0, full.err);
-  // 6 000 is above the fixture's floor and below its full size; the floor is the recent
-  // exchange (last 5 prompts, last 3 replies) kept whole, which the ladder will not cut —
-  // that is the design, and the next test pins what happens when a budget asks for less.
-  const small = runCli(TRANSCRIPT, ["--session", path, "--budget", "6000"]);
+  // 8 000 sits above the fixture's floor and below its full size. The floor is the recent
+  // tier kept whole — the last five *rounds*, prompt and its replies together, which is the
+  // unit the tier is defined on. The next test pins what happens when a budget asks for less.
+  const small = runCli(TRANSCRIPT, ["--session", path, "--budget", "8000"]);
   assert.equal(small.code, 0, small.err);
-  assert.match(small.out, /^# fits the 6 000-token budget by: .+$/m, "no honest fit note");
+  assert.match(small.out, /^# fits the 8 000-token budget by: .+$/m, "no honest fit note");
   assert.ok(small.out.length < full.out.length, "degraded render is not smaller");
   // The note is the contract: the size it states must be the size of what it printed, and
   // must respect the budget it claims to fit. A tool that shrank the document and said
   // something else about how much it shrank would be worse than one that did nothing.
   const stated = Number(/render ≈ ([\d ]+) tokens/.exec(small.out)[1].replace(/\D/g, ""));
-  assert.ok(stated <= 6000, `the note claims ${stated} tokens for a 6 000 budget`);
+  assert.ok(stated <= 8000, `the note claims ${stated} tokens for an 8 000 budget`);
 });
 
 test("there is a floor below which the ladder will not go, and it says so", () => {
-  // The floor is the recent exchange kept whole: five prompts and three replies, verbatim.
+  // The floor is the recent tier kept whole: five rounds — each prompt and the replies it
+  // provoked — verbatim, because a tier that cut an answer while keeping its question (or
+  // the reverse) leaves a pair that misreads as a refusal.
   // Cutting into that would mean deleting the part a reader needs to know what the session
   // concluded, so the ladder stops and says OVER instead — the honest output is a note
   // naming the range options, not a document that quietly stopped being the session.
@@ -1040,9 +1042,12 @@ test("repeated identical tool calls collapse to one line with ×N", async () => 
     entries.push(call(id, p, 3 + i, cmd));
     p = id;
   }
-  const { renderBranch } = await import("./bin/pi-transcript.mjs");
-  const knobs = { tools: "summary", results: 0, args: 240, thinking: 0, summaries: 0, user: Infinity, text: Infinity };
-  const opts = { knobs, state: { dedup: true }, userLimit: () => Infinity, textLimit: () => Infinity };
+  // Built with the tool's own makeOpts, so the test cannot drift from the internal shape:
+  // caps are per-tier objects and the renderer asks `opts.cap(dim, entry)` per entry.
+  const { renderBranch, makeOpts, flat } = await import("./bin/pi-transcript.mjs");
+  const knobs = { tools: "summary", results: flat(0), args: flat(240), thinking: flat(0),
+    summaries: flat(0), user: flat(Infinity), text: flat(Infinity) };
+  const opts = makeOpts(knobs, entries, new Set(), { dedup: true });
   const out = renderBranch(entries, opts, { on: null });
   const calls = out.split("\n").filter((l) => l.startsWith("  → "));
   assert.equal(calls.length, 2, `expected two distinct call lines, got:\n${calls.join("\n")}`);
@@ -1100,4 +1105,138 @@ test("--context reports the same anchor round and token count as pi-ctx", () => 
   const anchor = /anchor round ([0-9a-f-]+)/.exec(t.out)[1];
   assert.equal(used, j.tokens, "the two tools disagree about how full the context is");
   assert.equal(anchor, j.usage_round_id, "the two tools disagree about which round that reading is");
+});
+
+// ---------------------------------------------------------------------------
+// 14. Tiered caps: a cap answers "how many characters", and the answer is per age tier
+// ---------------------------------------------------------------------------
+
+const { parseCap, tierOf, capText, flat: flatCap, mono } = await import("./bin/pi-transcript.mjs");
+
+test("a bare number is the tiered form; head:N is the flat one", () => {
+  // This is the semantic the user asked for: far-past reasoning at 400 chars is noise in
+  // essentially every session, so tiered is the *default meaning* and flat keeps an
+  // explicit spelling. Reversing these two would be a silent change of every example.
+  assert.deepEqual(parseCap("thinking", "400", flatCap(0)), { recent: 400, mid: 0, far: 0 });
+  assert.deepEqual(parseCap("thinking", "recent:400", flatCap(0)), { recent: 400, mid: 0, far: 0 });
+  assert.deepEqual(parseCap("thinking", "head:400", flatCap(0)), { recent: 400, mid: 400, far: 400 });
+  assert.deepEqual(parseCap("thinking", "full", flatCap(0)), flatCap(Infinity));
+  assert.deepEqual(parseCap("thinking", "none", flatCap(0)), flatCap(0));
+  // Prose has a past worth keeping, so `recent` means "N where live, a sketch past it".
+  assert.deepEqual(parseCap("user", "1000", flatCap(Infinity)), { recent: 1000, mid: 800, far: 200 });
+  // Arguments keep enough to say what was done to what — never zero.
+  assert.deepEqual(parseCap("args", "240", flatCap(240)), { recent: 240, mid: 120, far: 60 });
+});
+
+test("a cap is monotone: older text is never longer than newer", () => {
+  // The invariant that makes `recent:N` mean something without each dimension inventing a
+  // tail — and the one a hand-written cap could violate silently.
+  assert.deepEqual(mono([400, 800, 200]), { recent: 400, mid: 400, far: 200 });
+  assert.deepEqual(parseCap("text", "300", flatCap(Infinity)), { recent: 300, mid: 300, far: 200 });
+});
+
+test("summaries are not tierable, and the refusal says why", () => {
+  const r = runCli(TRANSCRIPT, ["--session", transcriptFixture(), "--summaries", "recent:200"]);
+  assert.equal(r.code, 2);
+  assert.match(r.err, /not tiered/);
+  // A plain number still works there, flat — the exception is about tiers, not about the grammar.
+  assert.deepEqual(parseCap("summaries", "600", flatCap(1200)), flatCap(600));
+});
+
+test("the tier is a property of the round, measured from the end of the branch", async () => {
+  // 25 rounds: the last five are recent, 20 back and further is far past, the middle is
+  // the argument that survived. One rule for every dimension, so a round cannot be
+  // "recent" for its arguments and "far" for its thinking.
+  const e = [header(), system("s1", null)];
+  let parent = "s1";
+  for (let i = 1; i <= 25; i++) {
+    const u = `u${i}`, a = `a${i}`;
+    e.push(user(u, parent, `P${i}`, 10 + i));
+    e.push(asst(a, u, { total: 100, sec: 10 + i + 0.5, stop: "toolUse", text: `R${i}` }));
+    parent = a;
+  }
+  const path = write("tiers.jsonl", e).path;
+  const { loadEntries } = await import("./lib/session.mjs");
+  const entries = loadEntries(path).entries;
+  const tier = tierOf(entries);
+  assert.equal(tier("u25"), "recent");
+  assert.equal(tier("a21"), "recent");     // the round, not the entry: a21 belongs to u21
+  assert.equal(tier("u21"), "recent");     // 4 back is still inside the last five
+  assert.equal(tier("u20"), "mid");        // 5 back is where the mid tier starts
+  assert.equal(tier("u6"), "mid");         // 19 back: still mid
+  assert.equal(tier("u5"), "far");         // 20 back: the far edge, inclusive
+  assert.equal(tier("u1"), "far");         // 24 back
+  assert.equal(tier("s1"), "far");         // outside any round: as past as this tool cares
+});
+
+/**
+ * The body printed under a marker line: the kept text, and the count its `…` marker claims.
+ *
+ * The elided count is what the assertions read, not the kept length — the tool cuts at a
+ * line boundary when one is near the limit, so the kept length is a band while the marker
+ * states the exact number of characters the cap removed. Asserting the number pins the cap
+ * itself rather than a property of where the fixture happens to break a line.
+ */
+function blockOf(out, marker) {
+  const i = out.indexOf(marker);
+  if (i < 0) return null;
+  const rest = out.slice(i + marker.length);
+  const stop = rest.search(/\n#{2,3} |\n⟪ |\n---$/m);
+  const block = (stop < 0 ? rest : rest.slice(0, stop)).trimEnd();
+  const m = /\n… \+([\d ]+) chars$/.exec(block);
+  return { text: m ? block.slice(0, m.index) : block, elided: m ? Number(m[1].replace(/\D/g, "")) : 0 };
+}
+
+test("--user 1000 keeps recent prompts whole and sketches the far past", () => {
+  // The three tiers in one render, read off the document rather than off the knobs.
+  const e = [header(), system("s1", null)];
+  let parent = "s1";
+  for (let i = 1; i <= 25; i++) {
+    const u = `u${i}`;
+    // Fixed-width ids: every prompt is exactly 2 010 chars, so each tier's elided count is one
+    // number rather than one per id length.
+    e.push(user(u, parent, `PROMPT-${String(i).padStart(2, "0")}\n${"word ".repeat(400)}`, 10 + i));
+    parent = u;
+  }
+  const path = write("prose-tiers.jsonl", e).path;
+  const r = runCli(TRANSCRIPT, ["--session", path, "--user", "3000"]);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /^# prose: user=3000\/800\/200/m, "header should print all three tiers");
+  // 3 000 is above the prompt length, so the recent tier is whole and the other two show
+  // their caps as exact elided counts: 2 011 − 800 and 2 011 − 200.
+  const recent = blockOf(r.out, "PROMPT-25");
+  assert.equal(recent.elided, 0, "the recent tier must not be cut at 3 000");
+  assert.equal(blockOf(r.out, "PROMPT-16").elided, 1210, "mid tier should remove down to 800");
+  assert.equal(blockOf(r.out, "PROMPT-02").elided, 1810, "far tier should sketch at 200");
+});
+
+test("head:N is the flat escape — the same cap everywhere, including where it says nothing", () => {
+  const e = [header(), system("s1", null)];
+  let parent = "s1";
+  for (let i = 1; i <= 25; i++) {
+    const u = `u${i}`;
+    e.push(user(u, parent, `PROMPT-${String(i).padStart(2, "0")}\n${"word ".repeat(400)}`, 10 + i));
+    parent = u;
+  }
+  const r = runCli(TRANSCRIPT, ["--session", write("flat.jsonl", e).path, "--user", "head:500"]);
+  assert.match(r.out, /user=500\*/, "flat cap, marked as asked");
+  // Same cap in every tier — that is the whole difference from `--user 500`, which would be
+  // 500 recent and 200 far. The far prompt is the one that shows it.
+  assert.equal(blockOf(r.out, "PROMPT-02").elided, 1510, "flat 500 should keep 500 far too");
+  assert.equal(blockOf(r.out, "PROMPT-25").elided, 1510, "flat 500 should keep 500 recent too");
+});
+
+test("--thinking 400 keeps the reasoning where it is still live, and only there", () => {
+  // The whole point of the tier for the dimension that prompted it: the draft matters in
+  // the last few rounds and is noise in the settled past — with pi-salvage one command
+  // away when it isn't.
+  const path = transcriptFixture(8, 60);
+  const r = runCli(TRANSCRIPT, ["--session", path, "--thinking", "400"]);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /thinking=recent:400\*/);
+  assert.ok(r.out.includes("THINK-8"), "recent thinking should print");
+  assert.ok(!r.out.includes("THINK-2"), "far-past thinking should not print");
+  const flat = runCli(TRANSCRIPT, ["--session", path, "--thinking", "head:400"]);
+  assert.ok(flat.out.includes("THINK-2") && flat.out.includes("THINK-8"), "head:400 is everywhere");
+  assert.match(flat.out, /thinking=400\*/);
 });
