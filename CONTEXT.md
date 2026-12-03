@@ -47,9 +47,10 @@ that pi's loader accepts the symlink: a deliberately broken extension produces
 `Error: Failed to load extension ...` in `-p` mode, and this one produces nothing, auto-discovered
 or via `-e`.
 
-**One check needs a live TUI:** run `/ctx` after `/reload` (or a restart) and confirm the
-multi-line notification renders as intended in the TUI. Symlink is installed on maia; pleione and
-electra need only the `ln -s` line (repo already pulled).
+**Verified live 2026-12-03:** the user reloaded, ran `/ctx`, and it works. All three machines
+carry the symlink. Note also that pi's own status line already shows share of the *window*
+(`68.2% / 262k (auto)`) — `/ctx` is the threshold-relative view plus the verdict, and the README
+says so; nobody should read the two as duplicates.
 
 **What is left in the milestone:** electra only (`git pull` + the three symlinks + remove the loose
 `recover-thinking`), and one optional cold-reader round-trip by a second model — the qualitative
@@ -88,3 +89,18 @@ path, no `pi-salvage`, and the retired loose `recover-thinking`. The fix, next t
 - `~/.pi/agent/bin/recover-thinking` is still installed *and* archived in-repo. Retire the loose copy
   when `pi-salvage` is installed; the repo copy is the record from here on.
 - The `/ctx` extension idea is filed in `DEFERRED.md`, not built.
+
+## Options raised today, priced, not taken (so they aren't re-derived)
+
+- **Tier the recent window on tokens rather than rounds.** `RECENT_ROUNDS = 5` is anchored to pi's
+  `keepRecentTokens = 20 000` — measured median of 5 rounds fit that window when rounds are counted
+  as pi counts them — but the spread was 1–11, so a backward token walk would be adaptive and would
+  make the far tier rare on short sessions (where "everything is live" is the right answer). ~15
+  lines in `tierOf` plus a rework of the tier-boundary tests. Left as a round count: it is anchored,
+  with its caveat in the code.
+- **A clean test of how badly a model estimates its own context fill.** The naive version is
+  contaminated — I tried it and was within 2 points of the truth, but readout numbers had already
+  appeared in my context, so that was retrieval as much as feel. Clean protocol: fill a *nested* pi
+  session with synthetic text the model has no reason to count, ask it to estimate its fill, then
+  read the truth from the session file the nested run left behind. ~20 lines and a few local calls,
+  and it would replace an impression with a number in the AGENTS.md fill rule. Not committed to.
