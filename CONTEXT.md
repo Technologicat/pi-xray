@@ -39,6 +39,18 @@ never 0), `thinking off`, `summaries 1200`, prose `full`. Two exceptions carry t
 comments — args keeps a floor because an operation without arguments is a different fact;
 summaries refuse `recent:` because a session holds a handful. 59 tests.
 
+**`/ctx` built 2026-12-03** (`ext/ctx.ts`, 5 tests, 64 total). It reads `ctx.getContextUsage()`
+rather than recomputing, shares `statusOf` with the CLI so the bands and advice cannot drift,
+and imports nothing from pi's package at runtime (type-only import, erased) — which is both the
+safety story inside a live pi and the reason the tests can drive it with a fake `pi`. Verified
+that pi's loader accepts the symlink: a deliberately broken extension produces
+`Error: Failed to load extension ...` in `-p` mode, and this one produces nothing, auto-discovered
+or via `-e`.
+
+**One check needs a live TUI:** run `/ctx` after `/reload` (or a restart) and confirm the
+multi-line notification renders as intended in the TUI. Symlink is installed on maia; pleione and
+electra need only the `ln -s` line (repo already pulled).
+
 **What is left in the milestone:** electra only (`git pull` + the three symlinks + remove the loose
 `recover-thinking`), and one optional cold-reader round-trip by a second model — the qualitative
 clause the mechanical test only approximates. Beyond that, the repo's open questions are in the

@@ -21,10 +21,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, readFileSync, symlinkSync, chmodSync, mkdirSync, existsSync } from "node:fs";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync, spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 const CLI = join(fileURLToPath(import.meta.url), "..", "bin", "pi-ctx.mjs");
 import {
   loadEntries, leafTips, branchOf, computeUsage, growthStats, breakdown,
@@ -1270,4 +1270,108 @@ test("tool output is read once: recent rounds keep a body, the settled past keep
   const off = runCli(TRANSCRIPT, ["--session", path, "--results", "none"]);
   assert.ok(!off.out.includes("← bash"), "none should remove the result lines entirely");
   assert.ok(off.out.includes("→ bash("), "the calls themselves stay: they are not results");
+});
+
+// ---------------------------------------------------------------------------
+// 15. `/ctx` — the extension (ext/ctx.ts)
+// ---------------------------------------------------------------------------
+
+/*
+ * The extension is testable without pi because its runtime imports are only this repo's
+ * libraries — the pi import is `import type`, erased by Node's type stripping, which is also
+ * what keeps a second copy of pi's module graph from loading beside the one pi runs. So the
+ * tests below register the command against a fake `pi`, invoke the handler against a fake
+ * `ctx`, and read what would have been shown.
+ *
+ * Type stripping landed in Node 22.18; older runtimes skip rather than fail, since the
+ * extension itself is a pi-only artifact.
+ */
+const [nodeMajor, nodeMinor] = process.versions.node.split(".").map(Number);
+const CAN_STRIP_TYPES = nodeMajor > 22 || (nodeMajor === 22 && nodeMinor >= 18);
+
+const loadCtxExt = () => import(pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), "ext", "ctx.ts")).href);
+
+test("/ctx shows pi's number against the threshold, with the CLI's verdict", async (t) => {
+  if (!CAN_STRIP_TYPES) { t.skip("Node < 22.18 cannot import .ts"); return; }
+  const { renderUsage } = await loadCtxExt();
+  const { statusOf } = await import("./lib/context.mjs");
+  const settings = { enabled: true, reserveTokens: 16384 };
+  const r = renderUsage({ tokens: 217119, contextWindow: 262144, percent: 82.8 }, settings,
+    { provider: "gufo", id: "flash-next" }, "medium");
+
+  assert.match(r.text, /^gufo\/flash-next · thinking=medium/, "header line");
+  assert.match(r.text, /217 119 tokens/, "pi's number");
+  assert.match(r.text, /threshold 245 760 \(window 262 144 − reserve 16 384\)/, "the threshold, shown as derived");
+  assert.match(r.text, /headroom 28 641/);
+  assert.match(r.text, /88\.3% of threshold/);
+  // The verdict must be the shared function's, not a paraphrase of it: same labels, same advice.
+  const shared = statusOf(217119, 262144, settings, {});
+  assert.ok(r.text.includes(shared.label), "status label is not statusOf's");
+  assert.equal(r.level, "info");
+  assert.match(r.text, /pi's own accounting/, "says where the number came from");
+});
+
+test("/ctx escalates with the same bands pi-ctx uses", async (t) => {
+  if (!CAN_STRIP_TYPES) { t.skip("Node < 22.18 cannot import .ts"); return; }
+  const { renderUsage } = await loadCtxExt();
+  const { statusOf } = await import("./lib/context.mjs");
+  const settings = { enabled: true, reserveTokens: 16384 };
+  for (const tokens of [120000, 240000, 250000]) {
+    const r = renderUsage({ tokens, contextWindow: 262144, percent: null }, settings, { provider: "p", id: "m" });
+    const shared = statusOf(tokens, 262144, settings, {});
+    assert.ok(r.text.startsWith(`${tokens}`.replace(/^(\d+)$/, (m) => m) === r.text.split(" ")[0] ? "" : "x")
+      || r.text.includes(shared.label), "status label must come from statusOf");
+    assert.equal(r.level, shared.tone === "ok" ? "info" : "warning", `${tokens}: level should track the tone`);
+  }
+  assert.ok(statusOf(240000, 262144, settings, {}).label === "NEAR", "fixture assumes the NEAR band");
+});
+
+test("an unknown context size is reported as unknown, never as zero", async (t) => {
+  if (!CAN_STRIP_TYPES) { t.skip("Node < 22.18 cannot import .ts"); return; }
+  const { renderUsage } = await loadCtxExt();
+  // Right after a compaction pi returns tokens: null — the only usage on the branch describes
+  // the pre-compaction context. A display that showed 0 here would read as a fresh session,
+  // which is the worst possible thing for the readout to say at exactly the moment someone is
+  // deciding whether to compact.
+  const r = renderUsage({ tokens: null, contextWindow: 262144, percent: null },
+    { enabled: true, reserveTokens: 16384 }, { provider: "gufo", id: "flash-next" });
+  assert.equal(r.level, "warning");
+  assert.match(r.text, /context size unknown/);
+  assert.match(r.text, /compaction/);
+  assert.ok(!/\b0 tokens\b/.test(r.text), "must not print a zero it does not know");
+});
+
+test("settingsFor takes pi's effective settings, not whatever is on disk", async (t) => {
+  if (!CAN_STRIP_TYPES) { t.skip("Node < 22.18 cannot import .ts"); return; }
+  const { settingsFor } = await loadCtxExt();
+  assert.deepEqual(settingsFor({}), { enabled: true, reserveTokens: 16384 }, "pi's defaults");
+  assert.deepEqual(settingsFor({ compaction: { reserveTokens: 48000, enabled: false } }),
+    { enabled: false, reserveTokens: 48000 }, "per-model and override values pass through");
+  assert.deepEqual(settingsFor({ compaction: { reserveTokens: "nope" } }),
+    { enabled: true, reserveTokens: 16384 }, "a junk value falls back rather than becoming NaN");
+});
+
+test("the command registers and notifies; with no model it says so instead of dividing by zero", async (t) => {
+  if (!CAN_STRIP_TYPES) { t.skip("Node < 22.18 cannot import .ts"); return; }
+  const { default: register } = await loadCtxExt();
+  const commands = {};
+  register({ registerCommand: (name, def) => { commands[name] = def; }, getSettings: () => ({}) });
+  assert.ok(commands.ctx?.description, "/ctx should be registered with a description");
+
+  const shown = [];
+  const ctx = {
+    getContextUsage: () => ({ tokens: 250000, contextWindow: 262144, percent: 95 }),
+    model: { provider: "gufo", id: "flash-next" }, thinkingLevel: "high",
+    ui: { notify: (text, level) => shown.push({ text, level }) },
+  };
+  await commands.ctx.handler("", ctx);
+  assert.equal(shown.length, 1, "exactly one notification");
+  assert.match(shown[0].text, /OVER THRESHOLD/);
+  assert.equal(shown[0].level, "warning");
+
+  const bare = [];
+  await commands.ctx.handler("", { getContextUsage: () => undefined, ui: { notify: (x, l) => bare.push({ x, l }) } });
+  assert.equal(bare.length, 1);
+  assert.match(bare[0].x, /no active model/);
+  assert.equal(bare[0].l, "warning");
 });

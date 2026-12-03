@@ -10,6 +10,8 @@ silently.
   Ported from a Python original kept in `tools/legacy/`, and byte-identical to it on the dump.
 - **`pi-transcript`** — built. Render a session as a chat (transcript), or as the context pack pi
   would send right now (`--context`).
+- **`/ctx`** — built. The readout as a pi command, from inside the process that knows what a
+  round in flight costs (`ext/ctx.ts`).
 
 Repo and CLI names are deliberately different: the repo is `pi-xray`, the commands stay literal
 about what they do, so what lands on `PATH` is `pi-ctx`, `pi-salvage` and `pi-transcript`.
@@ -53,7 +55,11 @@ git clone git@github.com:Technologicat/pi-xray.git ~/Documents/koodit/pi-xray
 ln -s ~/Documents/koodit/pi-xray/bin/pi-ctx.mjs       ~/.pi/agent/bin/pi-ctx
 ln -s ~/Documents/koodit/pi-xray/bin/pi-salvage.mjs   ~/.pi/agent/bin/pi-salvage
 ln -s ~/Documents/koodit/pi-xray/bin/pi-transcript.mjs ~/.pi/agent/bin/pi-transcript
+ln -s ~/Documents/koodit/pi-xray/ext/ctx.ts          ~/.pi/agent/extensions/ctx.ts
 ```
+
+The last one is optional and does something slightly different: it installs the `/ctx`
+command *inside* pi rather than a shell tool beside it.
 
 One symlink per tool: `bin/` holds the entry points, `lib/` the shared reader and
 accounting. The installed name comes from the symlink, so the `.mjs` (which Node needs,
@@ -139,6 +145,7 @@ that exits the process. The parts worth importing live beside them.
 | `lib/format.mjs` | number groups, bars, relative time | any knowledge of sessions (it is a leaf) |
 | `bin/pi-salvage.mjs` | the killed-turn listing and dump, plus the branch column | an import of pi — it needs none |
 | `bin/pi-transcript.mjs` | the chat render, the budget ladder, and `--context` via pi's own projection | a second discovery rule, reader, or tree walk |
+| `ext/ctx.ts` | the `/ctx` command: live usage inside pi, sharing `statusOf` and the formatting | a runtime import of pi's package — its pi import is `import type`, erased |
 
 The arrows go one way — **no library imports the CLI** — and a test pins that, in the
 same way it pins the encoding: the reason for the split is that `pi-salvage` and
@@ -449,12 +456,16 @@ own *code*. Two conventions worth knowing before adding one:
   fixture carries a token that must survive the ladder, so a render that got small by dropping
   turns fails — which is the one failure mode a summarising tool must not have, and a byte count
   cannot see it.
+- **The extension is driven by a fake `pi`.** `ext/ctx.ts` registers `/ctx` against a stub and
+  the tests read the notification it would have shown, which works only because its runtime
+  imports are this repo's libraries — type stripping erases the pi import, so importing the
+  extension cannot load a second copy of pi beside the one pi is running.
 - **A large render must survive a pipe.** Something over 64 KiB is rendered twice, to a pipe and to
   `-o`, and compared. `process.exit()` truncated the pipe at exactly 65 536 bytes *with exit status
   0*; a terminal is synchronous, so no amount of smoke-testing by hand would show it.
 
 ```sh
-node --test test.mjs        # 51 tests, ~6.2s
+node --test test.mjs        # 64 tests, ~6.7s
 ```
 
 The suite is the specification, not a safety net: each test states a rule the
