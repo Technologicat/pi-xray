@@ -517,8 +517,12 @@ test("installed on PATH, it still runs — by symlink on POSIX, by .cmd on Windo
     // hands cmd the string we composed. `/s` keeps cmd from stripping quotes by its own heuristic.
     const bin = dirname(CLI);
     const cmd = process.env.ComSpec || "cmd.exe";
-    const r = spawnSync(cmd, ["/d", "/s", "/c",
-      `"pi-ctx.cmd" --session "${path}" --agent-dir "${agent}"`],
+    // One more pair of quotes on the outside: /s makes cmd strip the first and last quote of the
+    // string it is handed, so the command is wrapped and the strip exposes the intended line with
+    // its own quotes intact. Without it the last argument arrives unterminated and cmd reports
+    // "The filename, directory name, or volume label syntax is incorrect."
+    const line = `"pi-ctx.cmd" --session "${path}" --agent-dir "${agent}"`;
+    const r = spawnSync(cmd, ["/d", "/s", "/c", `"${line}"`],
       { encoding: "utf8", windowsVerbatimArguments: true,
         env: { ...process.env, PATH: `${bin};${process.env.PATH}` } });
     assert.equal(r.status, 0, `cmd exited ${r.status}:\n${r.stderr}`);
@@ -647,12 +651,16 @@ test("lib/session.mjs agrees with pi about the session directory, on hostile cwd
     "relative/proj",
     "/tmp/a/../b",
   ];
+  // Outcomes are compared, not just strings: an input may be one neither side can use, and on
+  // Windows `file:///tmp/x` is exactly that — pi's own normalizePath throws on it. Both refusing is
+  // agreement; one accepting is the divergence this test exists to catch. (It is also why the tool
+  // must not "handle" such a cwd gracefully: encoding it would name a directory pi never writes,
+  // and a confident readout about a nonexistent place is worse than a refusal.)
+  const outcome = (fn) => { try { return { ok: fn() }; } catch { return { refused: true }; } };
   for (const cwd of cases) {
-    assert.equal(
-      libSession.sessionDirFor(cwd, "/tmp/agent"),
-      pi.sm.getDefaultSessionDir(cwd, "/tmp/agent"),
-      `encoding differs for ${JSON.stringify(cwd)}`,
-    );
+    const ours = outcome(() => libSession.sessionDirFor(cwd, "/tmp/agent"));
+    const theirs = outcome(() => pi.sm.getDefaultSessionDir(cwd, "/tmp/agent"));
+    assert.deepEqual(ours, theirs, `encoding differs for ${JSON.stringify(cwd)}`);
   }
 });
 
