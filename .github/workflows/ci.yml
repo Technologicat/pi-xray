@@ -16,9 +16,18 @@ jobs:
   test:
     strategy:
       fail-fast: false        # a Windows-only failure is the point of the matrix; don't cancel it
+# Node versions officially supported (nodejs/Release, checked 2026-12-04): 22 and 24 in
+      # maintenance, 26 active LTS. 20 is dropped — it went EOL 2026-04-30, and pi itself declares
+      # engines.node >= 22.19.0, so a 20 leg could not even install the pi we read from.
+      # Node 27 is Current, kept as a canary: allowed to fail, so it warns about the next runtime
+      # instead of breaking main.
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        node: [20, 22, 24]
+        node: [22, 24, 26]
+        include:
+          - { os: ubuntu-latest, node: 27, canary: true }
+    # The canary (Node Current) may fail without reddening the run; the supported legs must not.
+    continue-on-error: ${{ matrix.canary == true }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

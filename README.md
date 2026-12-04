@@ -266,6 +266,19 @@ pi 1.8.0 added the variable, and the same fidelity argument then demanded the op
 test that asserted the refusal is inverted, with its reason kept, so a later reader knows which side was
 argued and what moved it. `PI_XRAY_SESSION_DIR` survives because its job never changed.
 
+### Runtime, and how the CI matrix is chosen
+
+**Node ≥ 22.19**, which is not a decision made here: pi 1.8.0 declares `engines.node >= 22.19.0`, and
+because these tools import pi's accounting rather than reimplementing it, pi's floor is ours — a lower
+leg could not even install the thing under test.
+
+The matrix follows the project's usual rule: **support what is officially supported**. As of
+2026-12-04 that is Node 22 and 24 (maintenance) and 26 (active LTS); Node 20 went EOL on 2026-04-30
+and is gone. Node 27 (Current) rides along as a *canary* — `continue-on-error`, so it warns about the
+next runtime instead of reddening main. A version leaves the matrix when it goes EOL, or earlier if
+dropping it removes a compatibility shim we'd rather not carry; keeping a dead leg "just in case" buys
+nothing and costs a slice of every run.
+
 ### Portability — Linux is the tested platform; the boundary is drawn item by item
 
 Developed and tested on Linux, and nothing here is Linux-specific *by design*. But "portable" and
