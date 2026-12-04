@@ -48,28 +48,33 @@ Exit test: a fixture where recent rounds keep thinking heads and far rounds drop
 `--thinking full` still beats the tier; and the ladder reporting its own tiers in vocabulary a user
 can type.
 
-### Windows: four failures left, with the diagnosis done (filed 2026-12-04)
+### Windows: 70/72 now; two left, one of them wants a Windows box (filed 2026-12-04)
 
-The Windows leg went 63/72 → 66/72 today (file-URL imports, and retiring the Python comparison). Four
-remain, and they are **not** one problem:
+Six rounds took the leg from 63/72 to 70/72. Landed and pushed: file-URL imports at all six call sites,
+the `split("/")` test reductions (basename, spelled as a lambda — `.map(basename)` passes the index as
+basename's *suffix* argument), the platform-literal session-dir assertion, a `file://` cwd that now
+refuses where pi refuses, and the `cmd` quoting chain (verbatim arguments, then the outer pair `/s`
+strips).
 
-- **`lib/session.mjs` `resolveLikePi`** — throws `File URL path must be absolute` for a `file://` cwd
-  (test 29's hostile input `file:///tmp/from-a-url`). Cause is visible: the helper does
-  `fileURLToPath(s)` and on Windows the URL's path `/tmp/from-a-url` is not an absolute Windows path,
-  so Node throws instead of the tool degrading. Fix is to try the conversion and pass the string
-  through on failure — the encoding only needs a deterministic directory name, not a valid path.
-  **One guard, ~3 lines.**
-- **Test 30** asserts `PI_XRAY_SESSION_DIR` yields the literal `'/xray-only'`; on Windows `resolve()`
-  correctly returns `'D:\xray-only'`. The *expectation* hard-codes a POSIX shape. Build the expected
-  value with the platform api, or from a temp dir, and the test says what it means on both. **~3 lines.**
-- **Test 38** expects `['new.jsonl','old.jsonl']` while `sessionFiles` returns absolute paths. Same
-  class: compare basenames, since the property under test is "only .jsonl, newest first". **~2 lines.**
-- **Test 35** is the one real unknown: `samePath` says equal where pi's `pathsEqual` says false for a
-  `C:\Pi\Sessions` pair on a real Windows box. The flip-the-platform test has been green for weeks,
-  because flipping selects a comparison branch without exercising how the paths were built — the
-  README's Portability section now says exactly this. Needs pi's win32 branch read, not guessed
-  (`getPathComparisonKey`), and it is the item that may turn out to want a Windows box.
+Two remain, and neither is an edit I can verify from Linux:
 
-Not scoped here: whether pi's *own* session-dir encoding of a drive letter is what `sessionDirFor`
-reproduces. That code comment says pi's win32 branch is "not mirrored", so a mismatch would be a design
-question about whether to mirror it at all — see README *Portability*.
+- **The `.cmd` shim cannot find its own directory.** It is located and runs, but `%~dp0` expanded to the
+  *caller's* cwd (the repo root) rather than the batch file's directory, so it looked for
+  `pi-ctx.mjs` one level up: `Error: Cannot find module D:\a\pi-xray\pi-xray\pi-ctx.mjs`. Either
+  `%0` under a PATH lookup does not carry the resolved path the way the usual account claims, or the
+  wrapper quotes change how cmd resolves it — and each guess costs a CI round trip that only Windows
+  can answer. Candidates, cheapest first: (a) invoke the shim by **absolute path** in the test, which
+  tests the shim but not PATH lookup; (b) make the shim probe — `if not exist "%~dp0pi-ctx.mjs"` then
+  try `..\bin\`; (c) install by *copying* the shim into a PATH directory with the repo path written
+  into it, which is what npm's `.cmd` shims effectively are. (c) is the most robust and the least like
+  a symlink install.
+- **Test 35, the drive-letter pair.** `samePath` says equal where pi's `pathsEqual` says false on a real
+  Windows box. pi's implementation has been read and quoted — `getPathComparisonKey` is
+  `getPlatformPathApi().resolve(p)`, lowercased when the api is win32 — so folding is *not* the
+  disagreement. The remaining suspect is how the api is selected (call time vs module load) and what
+  `resolve` does with a POSIX-shaped input on win32. This is the item that plausibly needs the platform
+  rather than more reading.
+
+Windows stays documented as *in progress*, not supported. The CI question that follows from stopping
+here — keep the leg red as a signal, or make it advisory until these two close — is a call for the
+owner, not a default.
