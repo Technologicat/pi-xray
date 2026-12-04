@@ -39,12 +39,12 @@ import {
 // version of this line sorted the releases directory as strings, which ranks 1.9.0 above
 // 1.10.0 — a second and subtly wrong answer to the very question the tools answer, sitting
 // in the file whose job is to notice when they are wrong.
-const { findPiDist } = await import("./lib/session.mjs");
+const { findPiDist, importPi } = await import("./lib/session.mjs");
 const DIST = findPiDist().dist;
 const pi = {
-  sm: await import(join(DIST, "core/session-manager.js")),
-  pa: await import(join(DIST, "utils/paths.js")),
-  cp: await import(join(DIST, "core/compaction/compaction.js")),
+  sm: await importPi(DIST, "core/session-manager.js"),
+  pa: await importPi(DIST, "utils/paths.js"),
+  cp: await importPi(DIST, "core/compaction/compaction.js"),
 };
 
 // ---------------------------------------------------------------------------
@@ -1260,11 +1260,17 @@ test("--turns gives a range, and the document says which range it is", () => {
 
 test("--since filters by time; a range holding nothing is a wrong request", () => {
   const path = transcriptFixture();
-  // The fixture's turns run from T0+30s in 3s steps; ask for the last half of them.
-  const mid = new Date(T0 + 8 * 3 * 1000 + 12 * 1000).toISOString().slice(0, 19);
+  // Where the cut falls, stated in the fixture's own arithmetic: prompt i is stamped T0+(10+3i)s, so
+  // prompts run T0+13s…T0+34s. T0+24s sits between prompt 4's reply (22s) and prompt 5 (25s), which
+  // keeps 5–8 whichever way the boundary comparison goes — and says so in the assertions rather than
+  // trusting a comment about the fixture.
+  const mid = new Date(T0 + 24 * 1000).toISOString();
   const r = runCli(TRANSCRIPT, ["--session", path, "--since", mid]);
   assert.equal(r.code, 0, r.err);
   assert.match(r.out, /^# range: since /m);
+  assert.ok(!r.out.includes("PROMPT-4"), "prompt 4 precedes the cut and must be gone");
+  assert.ok(r.out.includes("PROMPT-5"), "prompt 5 follows it and must be present");
+  assert.ok(r.out.includes("PROMPT-8"), "and so must the rest");
   const future = runCli(TRANSCRIPT, ["--session", path, "--since", "2099-01-01"]);
   assert.equal(future.code, 2, "an empty range should be refused, not rendered as an empty document");
   assert.match(future.err, /--since 2099-01-01/);

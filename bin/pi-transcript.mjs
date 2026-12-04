@@ -62,7 +62,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   pickSessionPath, agentDirFrom, sessionDirFor, resolveSessionDir, sessionFiles,
-  loadEntries, leafTips, branchOf, headerId, realpathOr, findPiDist,
+  loadEntries, leafTips, branchOf, headerId, realpathOr, findPiDist, importPi,
 } from "../lib/session.mjs";
 import { computeUsage } from "../lib/context.mjs";
 import { fmt } from "../lib/format.mjs";
@@ -723,7 +723,8 @@ const HELP = `pi-transcript — a pi session as a chat worth reading
   the same N everywhere, including where it no longer says anything.
   --turns N           render the last N user turns only (a range, not a summary)
                       (--last keeps its pi-ctx meaning: newest session, not N of anything)
-  --since WHEN        render from WHEN on: 2026-11-26, 2026-11-26T08:00, or -6h / -3d
+  --since WHEN        render from WHEN on: 2026-11-26, 2026-11-26T08:00Z, or -6h / -3d
+                      a date-time with no offset is read as your local time
 
   --session FILE · --cwd DIR · --agent-dir DIR · --last · --leaf ID
   --session-dir DIR (a custom store, pi 1.8.0) · --any-cwd (do not filter it by cwd)
@@ -782,8 +783,8 @@ async function main() {
   if (flags.context) {
     const { dist } = findPiDist();
     pi = {
-      sm: await import(join(dist, "core/session-manager.js")),
-      cp: await import(join(dist, "core/compaction/compaction.js")),
+      sm: await importPi(dist, "core/session-manager.js"),
+      cp: await importPi(dist, "core/compaction/compaction.js"),
     };
   }
 

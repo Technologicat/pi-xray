@@ -100,6 +100,7 @@ import { join, resolve } from "node:path";
 import {
   findPiDist, agentDirFrom, sessionDirFor, resolveSessionDir, sessionFiles, pickSessionPath,
   loadEntries, leafTips, branchOf, headerId, realpathOr,
+  importPi,
 } from "../lib/session.mjs";
 import {
   COMPACTION_DEFAULTS, compactionSettings, computeUsage, growthStats, breakdown,
@@ -441,8 +442,8 @@ async function main() {
   // is printed on every readout — a number that silently drifted because pi
   // renamed a function is the one failure mode this tool must make visible.
   const pi = {
-    sm: await import(join(dist, "core/session-manager.js")),
-    cp: await import(join(dist, "core/compaction/compaction.js")),
+    sm: await importPi(dist, "core/session-manager.js"),
+    cp: await importPi(dist, "core/compaction/compaction.js"),
   };
 
   // ---- pick the session file -------------------------------------------------
