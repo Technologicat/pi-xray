@@ -511,20 +511,24 @@ test("installed on PATH, it still runs — by symlink on POSIX, by .cmd on Windo
 
   let out;
   if (process.platform === "win32") {
-    // PATH lookup of the shim, through cmd.exe. `windowsVerbatimArguments` is the whole trick: by
-    // default Node re-quotes each argument for the child and emits \" which cmd.exe does not treat
-    // as a quote, so the command arrives as \"pi-ctx.cmd\" and fails as "not recognized". Verbatim
-    // hands cmd the string we composed. `/s` keeps cmd from stripping quotes by its own heuristic.
-    const bin = dirname(CLI);
-    const cmd = process.env.ComSpec || "cmd.exe";
-    // One more pair of quotes on the outside: /s makes cmd strip the first and last quote of the
-    // string it is handed, so the command is wrapped and the strip exposes the intended line with
-    // its own quotes intact. Without it the last argument arrives unterminated and cmd reports
-    // "The filename, directory name, or volume label syntax is incorrect."
-    const line = `"pi-ctx.cmd" --session "${path}" --agent-dir "${agent}"`;
-    const r = spawnSync(cmd, ["/d", "/s", "/c", `"${line}"`],
+    // The real Windows install: generate the launchers into a directory, put that directory on PATH,
+    // run `pi-ctx` the way a user does. This is design (c) — the generated .cmd names the .mjs by
+    // absolute path, so no `%~dp0` is involved and the test stops depending on how cmd resolves %0
+    // under a PATH lookup. (It did: the static shim found itself, then looked for pi-ctx.mjs in the
+    // caller's cwd, because a bare %0 expands against cwd.)
+    const winbin = mkdtempSync(join(tmpdir(), "pi-xray-winbin-"));
+    const installer = join(dirname(CLI), "install-windows.ps1");
+    const ps = spawnSync("powershell.exe",
+      ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", installer, "-BinDir", winbin],
+      { encoding: "utf8" });
+    assert.equal(ps.status, 0, `installer failed:\n${ps.stderr}${ps.stdout}`);
+
+    // cmd.exe is still how a .cmd is started (spawning one directly is refused), `/d /s` with the
+    // command wrapped in one outer pair because /s strips exactly that pair.
+    const r = spawnSync(process.env.ComSpec || "cmd.exe",
+      ["/d", "/s", "/c", `"${join(winbin, "pi-ctx.cmd")}" --session "${path}" --agent-dir "${agent}"`],
       { encoding: "utf8", windowsVerbatimArguments: true,
-        env: { ...process.env, PATH: `${bin};${process.env.PATH}` } });
+        env: { ...process.env, PATH: `${winbin};${process.env.PATH}` } });
     assert.equal(r.status, 0, `cmd exited ${r.status}:\n${r.stderr}`);
     out = r.stdout;
   } else {

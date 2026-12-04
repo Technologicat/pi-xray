@@ -70,8 +70,15 @@ to read the file as ESM rather than CommonJS) is never typed.
 
 ```powershell
 git clone git@github.com:Technologicat/pi-xray.git $HOME\Documents\koodit\pi-xray
-[Environment]::SetEnvironmentVariable("PATH", "$env:PATH;$HOME\Documents\koodit\pi-xray\bin", "User")
+$HOME\Documents\koodit\pi-xray\bin\install-windows.ps1        # writes launchers to ~\.pi\agent\bin
 ```
+
+The installer **generates** each `.cmd` with the absolute path to its `.mjs` baked in, rather than
+shipping a static shim that locates the code from its own directory. That choice is forced, not
+stylistic: `%~dp0` is only reliable when the batch file was invoked with a path, and under a bare PATH
+lookup it expands against the *caller's* cwd — reproduced on a Windows runner, where a static shim
+looked for `pi-ctx.mjs` in whatever directory the user was standing in. The cost is one re-run after
+moving the checkout, which is the same obligation an npm global install already carries.
 
 The launcher sits beside the code rather than in a `bin` of its own because `%~dp0` — the directory of
 the running `.cmd` — is how it finds the `.mjs`, and a copied or linked shim names the *copy's*
