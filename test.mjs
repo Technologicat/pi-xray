@@ -43,6 +43,7 @@ const { findPiDist } = await import("./lib/session.mjs");
 const DIST = findPiDist().dist;
 const pi = {
   sm: await import(join(DIST, "core/session-manager.js")),
+  pa: await import(join(DIST, "utils/paths.js")),
   cp: await import(join(DIST, "core/compaction/compaction.js")),
 };
 
@@ -791,6 +792,45 @@ test("our view of a custom directory agrees with SessionManager.list()", async (
   assert.equal(theirs.length, 2, "fixture wrong: expected a1+a2 to match, and nothing else");
 });
 
+test("path comparison agrees with pi — including the Windows case-fold", () => {
+  // pi compares paths through `getPathComparisonKey`: resolve with the *platform* api, then fold case
+  // on Windows, because `c:\\pi` and `C:\\pi` are one directory there. The comparison decides
+  // whether a session directory counts as custom (filter by cwd) or as the default spelled out (do
+  // not), so getting it wrong is a wrong listing, not a wrong error.
+  //
+  // Both sides read the platform at call time — pi deliberately wrote it that way "so tests can
+  // simulate Windows" — so the assertion runs here on Linux for both platforms. What it CANNOT
+  // simulate is path *building*: pi's getDefaultSessionDirPath uses a module-level `join` (bound to
+  // the real platform) with a platform-aware `resolvePath`, so a flipped platform yields a shape no
+  // Windows box would produce. The win32 encoding of `C:\\Users\\…` therefore stays unverified here,
+  // and the README says so rather than implying coverage it does not have.
+  const paths = [
+    ["/home/u/proj", "/home/u/proj"],
+    ["/home/u/proj", "/home/u/other"],
+    ["/tmp/a/../b", "/tmp/b"],
+    ["C:\\Pi\\Sessions", "c:\\pi\\sessions"],
+    ["C:\\Pi\\Sessions", "C:\\Pi\\Other"],
+  ];
+  const run = (label) => {
+    for (const [l, r] of paths) {
+      assert.equal(libSession.samePath(l, r), pi.pa.pathsEqual(l, r),
+        `${label}: disagree on ${JSON.stringify([l, r])}`);
+    }
+  };
+  run("posix");
+  const real = process.platform;
+  try {
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+    run("win32");
+  } finally {
+    Object.defineProperty(process, "platform", { value: real, configurable: true });
+  }
+  assert.equal(process.platform, real, "the platform flip leaked out of the test");
+  // And the fold is a fold, not an accident of these strings: on a case-sensitive platform the same
+  // pair must compare unequal. (Outside the flip — inside it, folding is on and `true` is correct.)
+  assert.equal(libSession.samePath("/Pi/Sessions", "/pi/sessions"), false);
+});
+
 test("resolving a custom directory creates nothing", () => {
   // The read-only contract extends to the new selectors: pi creates the directory on
   // write, and a reader that "just checks" leaves one behind for every path anyone
@@ -824,8 +864,10 @@ test("sessionFiles lists .jsonl only, newest first, and nothing if the dir is ab
   writeFileSync(join(dir, "new.jsonl"), "{}\n");
   // mtime decides, so set them explicitly rather than trusting a fast loop.
   const now = Math.floor(Date.now() / 1000);
-  execFileSync("touch", ["-d", `@${now - 3600}`, join(dir, "old.jsonl")]);
-  execFileSync("touch", ["-d", `@${now}`, join(dir, "new.jsonl")]);
+  // utimesSync, not `touch -d @epoch`: the latter is GNU coreutils, absent on Windows and different
+  // on macOS, so a portable suite should not shell out to set two timestamps it can set directly.
+  utimesSync(join(dir, "old.jsonl"), new Date((now - 3600) * 1000), new Date((now - 3600) * 1000));
+  utimesSync(join(dir, "new.jsonl"), new Date(now * 1000), new Date(now * 1000));
   const got = libSession.sessionFiles(dir).map((p) => p.split("/").pop());
   assert.deepEqual(got, ["new.jsonl", "old.jsonl"]);
   assert.deepEqual(libSession.sessionFiles(join(dir, "nope")), []);
@@ -1621,6 +1663,7 @@ test("--session-dir is honored by each tool, not only by the library", () => {
   const stranger = mkdtempSync(join(tmpdir(), "pi-xray-stranger-"));
   const none = runCli(CLI, ["--cwd", stranger, "--session-dir", store]);
   assert.equal(none.code, 1);
-  assert.match(none.err, new RegExp(`no session files for ${stranger} in ${store}`));
+  const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); // Windows temp paths are full of them
+  assert.match(none.err, new RegExp(`no session files for ${esc(stranger)} in ${esc(store)}`));
   assert.match(none.err, /--any-cwd/);
 });

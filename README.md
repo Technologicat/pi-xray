@@ -265,6 +265,37 @@ indistinguishable from the truthful message "no sessions here", said about a dir
 pi 1.8.0 added the variable, and the same fidelity argument then demanded the opposite behavior. The
 test that asserted the refusal is inverted, with its reason kept, so a later reader knows which side was
 argued and what moved it. `PI_XRAY_SESSION_DIR` survives because its job never changed.
+
+### Portability — Linux is the tested platform; the boundary is drawn item by item
+
+Developed and tested on Linux, and nothing here is Linux-specific *by design*. But "portable" and
+"untested" are different claims, and collapsing them is how a project ends up with a confident README
+and a confused first Windows user. So:
+
+**Follows pi's rules, and verified on both branches.** Path *comparison* mirrors pi's
+`getPathComparisonKey`: resolve with the platform api, fold case on Windows (`c:\pi\sessions` and
+`C:\pi\sessions` are one directory there). This is not decoration — the comparison decides whether a
+chosen session directory is custom (so files get filtered by their header cwd) or the default spelled
+out (so they don't). Because pi reads `process.platform` at call time, a test flips it and asserts
+agreement with pi's own `pathsEqual` for both platforms, including the fold. `PATH` is split on the
+platform delimiter and `pi.exe`/`pi.cmd` are searched, so the binary walk-up fallback is not a POSIX
+privilege. Tests set timestamps with `utimesSync` rather than GNU `touch -d`.
+
+**Mirrored but unobserved: the win32 encoding of a drive letter.** pi's `getDefaultSessionDirPath`
+builds with a module-level `join` (bound to the *real* platform) while resolving through the
+platform-aware `resolvePath` — so simulating Windows on Linux produces a path shape no Windows system
+would ever name. The code applies pi's regex to a win32-resolved path, which is what pi does; it has
+not been seen to agree with pi on Windows. Anyone who runs it there and gets a "no session files"
+answer about a directory full of them has found the one place worth a bug report.
+
+**The install steps are POSIX.** `ln -s … ~/.pi/agent/bin/pi-ctx` needs Developer Mode or an elevated
+`mklink` on Windows, and an extensionless `pi-ctx` would not be executable anyway — the entry points
+are `.mjs`, so a Windows user runs `node …\bin\pi-ctx.mjs` or writes a `.cmd` shim. An `install.ps1`
+would be welcome and would be written blind from here, which is the honest caveat on it.
+
+**Not a concern: reading a live session.** The reader opens read-only and never appends — that is the
+whole reason `loadEntries` is hand-rolled instead of importing pi's loader — so no lock or sharing
+behavior is being relied on, on any platform.
 - **Reading never creates the session directory.** pi's `getDefaultSessionDir()`
   mkdirs, because pi owns the store; a second reader with that habit leaves a
   directory behind for every cwd it is ever pointed at, turning "there are no
