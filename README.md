@@ -216,20 +216,55 @@ Three consequences of reading a file rather than living memory, all deliberate:
   someone launches `pi --session-dir X` without also setting the env var or the setting — pi's
   flag is process-local and invisible from outside, which is a limit of the second reader, not
   a missing feature.
-- **`$PI_XRAY_SESSION_DIR`** overrides the session directory outright, for every tool in this
-  repo (it lives in the shared reader, not in one CLI), and outranks all three selectors above.
-  It is still not a pi variable, and the prefix is still the point — but *why* changed, and the
-  history is worth keeping. Under pi 1.7.0, `PI_CODING_AGENT_SESSION_DIR` was **refused** here:
-  pi honored no such variable, and an override pi does not share looks exactly like "no sessions
-  here" said about a directory full of them. pi 1.8.0 added the variable, and the same fidelity
-  argument then demanded honoring it. Ours survives because it means something different —
-  *read exactly this directory, with no cwd filter* — which is what a test, a CI job, or an
-  archived session tree needs. One test inverts the 1.7.0 assertion and records the reason.
+- **`$PI_XRAY_SESSION_DIR`** overrides the session directory outright, for every tool in this repo
+  (it lives in the shared reader, not in one CLI), and outranks all three selectors above. It is not a
+  redundant spelling of them: pi's selectors choose a store and then narrow it to one project, ours
+  says to read a directory as it is. The table and the history of a decision that reversed are in
+  **Which session directory?** below.
+
 - **`cwd` is normalized before it is encoded**, the way pi normalizes it: tilde
   expansion, `file://`, relative-to-`$PWD`, trailing separators. Skipping this does
   not crash — it encodes a directory that does not exist and reports a session full
   of rounds as empty. A test compares the encoding with pi's own function over all
   of those forms.
+
+### Which session directory? Two selectors, and what each one means
+
+pi 1.8.0 made "where are the sessions?" a question with more than one answer, so the overrides in play
+are worth stating side by side. They are not the same knob twice: pi's choose a *store* and then narrow
+it to the project you are in; ours says to read a directory as it is, and to stop narrowing.
+
+| selector | who honors it | what it means | cwd filter? |
+|---|---|---|---|
+| `--session-dir DIR` | pi, in its own process / these tools, via **our** flag | store and read sessions in `DIR` | **yes** — a custom store mixes projects, so only files whose header `cwd` matches |
+| `PI_CODING_AGENT_SESSION_DIR` | **pi and** these tools | the same, set once for an environment | **yes** |
+| `sessionDir` in `settings.json` | **pi and** these tools | the same; a relative path resolves from the session cwd | **yes** |
+| *nothing set* | — | `~/.pi/agent/sessions/<encoded cwd>/` | no — the directory already *is* the project |
+| **`PI_XRAY_SESSION_DIR`** | **these tools only; pi ignores it entirely** | **read exactly this directory**: no cwd encoding, no filtering, and it outranks every row above | **no** |
+
+The filter in the first three rows is not a policy made here — it is what pi itself does
+(`SessionManager.list` → `sessionCwdMatches`), because a flat store has no per-project directory to
+stand in for the question. A file whose header carries no `cwd` matches nothing: pi's rule, and also
+the conservative one, since an unattributable session should not be silently offered as yours.
+
+The last row exists because the people who need it are reading a store that is **not** the current
+project's: a test fixture, a CI job pointed at a captured tree, an archived `sessions/` copied from
+another machine where the header `cwd` names a path that does not exist here. Filtering that by "my"
+cwd answers *nothing*, which is exactly backwards for the reason it was pointed there. `--any-cwd` is
+the per-invocation form of the same intent — pi's precedence, without its filter.
+
+Two consequences. Set `PI_XRAY_SESSION_DIR` and every tool here reads that one directory and only that
+one, while pi keeps writing wherever pi likes: that is the point when you are reading a copy. And
+because pi does not read it, setting it permanently for CI or a container changes nothing about pi's
+behavior — it is an instruction to the reader, not to the writer.
+
+**The history, because it reversed.** Under pi 1.7.0 this repo *refused* to honor
+`PI_CODING_AGENT_SESSION_DIR`: the string appeared nowhere in pi's dist, so an override named as though
+pi shared it would have pi writing to one place while the tools watched another — and that failure is
+indistinguishable from the truthful message "no sessions here", said about a directory full of them.
+pi 1.8.0 added the variable, and the same fidelity argument then demanded the opposite behavior. The
+test that asserted the refusal is inverted, with its reason kept, so a later reader knows which side was
+argued and what moved it. `PI_XRAY_SESSION_DIR` survives because its job never changed.
 - **Reading never creates the session directory.** pi's `getDefaultSessionDir()`
   mkdirs, because pi owns the store; a second reader with that habit leaves a
   directory behind for every cwd it is ever pointed at, turning "there are no
