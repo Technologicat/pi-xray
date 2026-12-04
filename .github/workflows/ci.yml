@@ -1,0 +1,51 @@
+name: tests
+
+# Why a matrix at all: this repo's claims are about paths and files, and its test suite asserts
+# agreement with pi's own functions. Those are exactly the claims that cannot be checked by
+# simulation — pi's getDefaultSessionDirPath builds with a module-level `join` bound to the real
+# platform, so flipping process.platform on Linux produces a path shape no Windows system names.
+# On windows-latest the comparison and the encoding are exercised for real, against pi itself.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false        # a Windows-only failure is the point of the matrix; don't cancel it
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        node: [20, 22, 24]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      # pi-xray imports pi's accounting by path rather than reimplementing it, so pi is not a
+      # dev-dependency of convenience — it is the thing under mirror, and the suite cannot run
+      # without it. --no-save: this is a test fixture, not a dependency to record in a manifest.
+      - name: Install pi (the accounting these tools read)
+        run: npm install --no-save --no-audit --no-fund @earendil-works/pi-coding-agent
+
+      # The tools find pi the way a real install is found (managed install root, then the newest
+      # release directory, then walking up from the `pi` binary). In CI there is no such install, so
+      # PI_PACKAGE_DIR — pi's own documented override — points them at the npm copy. Honoring it is
+      # also what makes this step possible at all.
+      - name: Point the tools at the installed package
+        shell: bash
+        run: |
+          here="$(cd node_modules/@earendil-works/pi-coding-agent && pwd)"
+          echo "PI_PACKAGE_DIR=$here" >> "$GITHUB_ENV"
+          node -e "console.log('pi package:', process.env.PI_PACKAGE_DIR ?? 'not set')"
+
+      - name: Test
+        shell: bash
+        run: |
+          echo "platform: $(node -p 'process.platform')  node: $(node -v)"
+          node --test

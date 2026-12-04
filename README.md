@@ -281,12 +281,18 @@ agreement with pi's own `pathsEqual` for both platforms, including the fold. `PA
 platform delimiter and `pi.exe`/`pi.cmd` are searched, so the binary walk-up fallback is not a POSIX
 privilege. Tests set timestamps with `utimesSync` rather than GNU `touch -d`.
 
-**Mirrored but unobserved: the win32 encoding of a drive letter.** pi's `getDefaultSessionDirPath`
+**The Windows leg of CI is the verification.** `.github/workflows/ci.yml` installs pi from npm and
+runs the suite on ubuntu, macOS and windows (three Node versions), with `PI_PACKAGE_DIR` pointing the
+tools at the npm copy. On `windows-latest` the fidelity assertions compare our session-directory
+encoding and comparison against **pi itself, under real win32** — which is precisely the check that
+cannot be done on a Linux box, and the reason the matrix exists rather than being decoration.
+
+**Still mirrored-but-unobserved until that first run: the win32 encoding of a drive letter.** pi's `getDefaultSessionDirPath`
 builds with a module-level `join` (bound to the *real* platform) while resolving through the
 platform-aware `resolvePath` — so simulating Windows on Linux produces a path shape no Windows system
 would ever name. The code applies pi's regex to a win32-resolved path, which is what pi does; it has
-not been seen to agree with pi on Windows. Anyone who runs it there and gets a "no session files"
-answer about a directory full of them has found the one place worth a bug report.
+not been seen to agree with pi on Windows. Treat it as unverified until the Windows CI leg
+has run green once — that run is the difference between a mirrored rule and a checked one.
 
 **The install steps are POSIX.** `ln -s … ~/.pi/agent/bin/pi-ctx` needs Developer Mode or an elevated
 `mklink` on Windows, and an extensionless `pi-ctx` would not be executable anyway — the entry points
