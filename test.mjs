@@ -21,7 +21,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, readFileSync, symlinkSync, chmodSync, mkdirSync, existsSync, utimesSync } from "node:fs";
-import { join, dirname } from "node:path";
+import { join, dirname, basename } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -668,7 +668,11 @@ test("PI_XRAY_SESSION_DIR still means exactly this directory — and wins over p
     flags: { "session-dir": "/flagged" },
     env: { PI_CODING_AGENT_SESSION_DIR: "/from-env", PI_XRAY_SESSION_DIR: "/xray-only" },
   });
-  assert.equal(r.dir, "/xray-only");
+  // Compared with the same key pi uses, not against a POSIX literal: `resolve("/xray-only")` on
+  // Windows is `D:\xray-only` — drive-relative, and *correct*. The assertion is about precedence
+  // between the flag, pi's env var and ours; a literal that hard-codes one platform's root makes a
+  // correct answer look like a failure.
+  assert.ok(libSession.samePath(r.dir, "/xray-only"), `expected our override to win, got ${r.dir}`);
   assert.equal(r.filterCwd, null, "our override points at a directory, not a project inside one");
   assert.equal(r.source, "PI_XRAY_SESSION_DIR");
 
@@ -760,12 +764,12 @@ test("a custom directory holds several projects, so the cwd inside the file deci
   });
   assert.equal(r.custom, true);
   assert.equal(libSession.pickSessionPath({ cwd: cwdA, agentDir: "/tmp/agent", flags: {}, env: { PI_CODING_AGENT_SESSION_DIR: store } }), mine);
-  assert.deepEqual(libSession.sessionFiles(store, r.filterCwd).map((p) => p.split("/").pop()),
+  assert.deepEqual(libSession.sessionFiles(store, r.filterCwd).map((p) => basename(p)),
     ["mine.jsonl"], "a foreign cwd, or a file with no cwd, must not be offered");
 
   // The escape hatch, mirroring SessionManager.listAll(): look at everything in the
   // directory, which is what "--last across the store" means.
-  assert.deepEqual(libSession.sessionFiles(store, null).map((p) => p.split("/").pop()),
+  assert.deepEqual(libSession.sessionFiles(store, null).map((p) => basename(p)),
     ["theirs.jsonl", "headerless.jsonl", "mine.jsonl"]);
   assert.equal(
     libSession.pickSessionPath({ cwd: cwdA, agentDir: "/tmp/agent", flags: { "any-cwd": true }, env: { PI_CODING_AGENT_SESSION_DIR: store } }),
@@ -888,7 +892,12 @@ test("sessionFiles lists .jsonl only, newest first, and nothing if the dir is ab
   // on macOS, so a portable suite should not shell out to set two timestamps it can set directly.
   utimesSync(join(dir, "old.jsonl"), new Date((now - 3600) * 1000), new Date((now - 3600) * 1000));
   utimesSync(join(dir, "new.jsonl"), new Date(now * 1000), new Date(now * 1000));
-  const got = libSession.sessionFiles(dir).map((p) => p.split("/").pop());
+  // basename(p) — spelled as a lambda, not `.map(basename)`: map hands over (value, index, array)
+  // and basename's second parameter is a *suffix to strip*, so the index arrives as a number and
+  // node:path throws. And basename() rather than split("/") because on Windows the separator is
+  // `\`, which makes a slash-split return the whole path — a comparison that fails for a reason
+  // unrelated to ordering, which is the thing under test.
+  const got = libSession.sessionFiles(dir).map((p) => basename(p));
   assert.deepEqual(got, ["new.jsonl", "old.jsonl"]);
   assert.deepEqual(libSession.sessionFiles(join(dir, "nope")), []);
 });
