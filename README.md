@@ -47,8 +47,8 @@ gufo/flash-next  thinking=medium  session 01a231ee…
 
 ## Install
 
-Node ≥ 20 (whatever pi runs on). No dependencies; `bin/` holds the entry points, `lib/` the code
-they share.
+Node ≥ 22.19 — the floor is pi's own `engines.node`, not a guess beside it. No dependencies: `bin/`
+holds the entry points, `lib/` the code they share.
 
 ```sh
 git clone git@github.com:Technologicat/pi-xray.git ~/Documents/koodit/pi-xray
@@ -64,6 +64,21 @@ command *inside* pi rather than a shell tool beside it.
 One symlink per tool: `bin/` holds the entry points, `lib/` the shared reader and
 accounting. The installed name comes from the symlink, so the `.mjs` (which Node needs,
 to read the file as ESM rather than CommonJS) is never typed.
+
+**Windows.** No symlink step. Each tool ships a `.cmd` launcher beside its `.mjs`, and the repo's
+`bin\` goes on `PATH`:
+
+```powershell
+git clone git@github.com:Technologicat/pi-xray.git $HOME\Documents\koodit\pi-xray
+[Environment]::SetEnvironmentVariable("PATH", "$env:PATH;$HOME\Documents\koodit\pi-xray\bin", "User")
+```
+
+The launcher sits beside the code rather than in a `bin` of its own because `%~dp0` — the directory of
+the running `.cmd` — is how it finds the `.mjs`, and a copied or linked shim names the *copy's*
+directory. Extensionless files are not what `cmd.exe` runs from `PATH`, which is the whole reason the
+`.cmd` exists. **Status:** launchers and module loading are exercised by the Windows CI leg; the
+session-directory logic is not yet passing there, so Windows is *in progress*, not supported — see
+*Portability*.
 
 Inside pi this needs no `PATH` edit: pi prepends its agent `bin/` directory to
 `PATH` for every shell command it runs (`utils/shell.js`, `getShellEnv`), so all
@@ -290,7 +305,11 @@ and a confused first Windows user. So:
 `C:\pi\sessions` are one directory there). This is not decoration — the comparison decides whether a
 chosen session directory is custom (so files get filtered by their header cwd) or the default spelled
 out (so they don't). Because pi reads `process.platform` at call time, a test flips it and asserts
-agreement with pi's own `pathsEqual` for both platforms, including the fold. `PATH` is split on the
+agreement with pi's own `pathsEqual` for both platforms, including the fold. That flip, though, is **not** the same kind of evidence as a Windows run: it was green for weeks while
+a real Windows runner disagreed on a `C:\Pi\Sessions` pair. Flipping the platform changes which
+comparison is chosen, not how the paths were built — `pi`'s own `getDefaultSessionDirPath` binds `join`
+at module scope, so a flipped platform yields a shape no Windows box produces. Simulated branches
+cover *decisions* cheaply; they say nothing about *construction*. `PATH` is split on the
 platform delimiter and `pi.exe`/`pi.cmd` are searched, so the binary walk-up fallback is not a POSIX
 privilege. Tests set timestamps with `utimesSync` rather than GNU `touch -d`.
 
@@ -443,16 +462,22 @@ Notes about branches and about turns that stored nothing go to **stderr**, so
 ### Lineage, and the gate
 
 Ported 2026-12-03 from `recover-thinking` (Python), archived byte-for-byte at
-`tools/legacy/recover-thinking.py` — kept because it is the acceptance test in executable form:
+`tools/legacy/recover-thinking.py`. **The byte-identity gate was retired 2026-12-04**; the archive stays
+for what it actually is — the provenance of the behavior, readable in ten lines without going to pi's
+source. Matching a frozen reference forever makes it a second specification, and the port is entitled to
+diverge validly from a historical artifact (the `on` column already does, as does the exit-code choice
+below). The comparison can still be run by hand; nothing in the suite asserts it:
 
 ```sh
 diff <(python3 tools/legacy/recover-thinking.py --session F 3612b095) \
      <(node bin/pi-salvage.mjs          --session F 3612b095)      # empty
 ```
 
-In listing mode the stronger property holds: every line the Python prints is a *literal
-prefix* of ours, header included, so the field widths still agree character for character and
-the only change is the appended column. Two deliberate divergences, both priced: exit code
+What the comparison was protecting is asserted directly in `test.mjs`, against the tool's own contract
+rather than against another runtime: the listing's header and column widths pinned literally, one row per
+killed turn including the abandoned branch's, and per-shape dumps — thinking and text, text only,
+off-branch, and the error round that streamed nothing, which reports itself on stderr instead of
+returning an empty document with exit 0. Two deliberate divergences, both priced: exit code
 **2** (not 1) for a wrong request — unknown flag, missing file, unknown or ambiguous id — so
 that 1 means "nothing there" in both CLIs of this repo; and a missing file is a message rather
 than a traceback. The comparison tests skip where `python3` is absent rather than quietly

@@ -6,10 +6,19 @@ the port landed.
 
 Why it is kept rather than deleted:
 
-- **It is the acceptance gate, executable.** Milestone 3 of `briefs/pi-xray.md` exits on *byte-identical
-  dump* between the port and this script. A claim in prose rots; `diff <(python3 tools/legacy/…)
-  <(node bin/pi-salvage …)` stays checkable, and `test.mjs` runs exactly that comparison when
-  `python3` is on PATH (skipping where it isn't, so the suite stays green on a Node-only box).
+- **It *was* the acceptance gate, and stopped being one on 2026-12-04.** Milestone 3 of
+  `briefs/pi-xray.md` exited on *byte-identical dump*, and `test.mjs` ran the comparison until it was
+  retired: a reference that must be matched forever is a second specification, and later development may
+  diverge from a historical artifact validly. The `diff` still works for a historical check —
+
+  ```sh
+  diff <(python3 tools/legacy/recover-thinking.py --session F <id>) \
+       <(node bin/pi-salvage.mjs          --session F <id>)
+  ```
+
+  — but nothing in the suite asserts it, so please do not reinstate a comparison as a gate. The behavior
+  the port owes is specified by `test.mjs`'s pi-salvage tests: listing shape, and one dump assertion per
+  shape of killed turn.
 - **It is the provenance of behavior the port inherited.** What counts as a killed turn
   (`stopReason` `length` / `aborted` / `error`), that thinking text lives under a block's `thinking`
   key and not `text`, the newest-first listing, the field widths: all first decided here, and the
