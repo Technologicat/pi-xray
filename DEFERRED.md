@@ -32,33 +32,3 @@ tool cannot be codemode-only and zero-schema today. Extension tools reachable fr
 make this decision free rather than near-free, and that is pi's call to make.
 
 
-### Windows: 70/72 now; two left, one of them wants a Windows box (filed 2026-12-04)
-
-Six rounds took the leg from 63/72 to 70/72. Landed and pushed: file-URL imports at all six call sites,
-the `split("/")` test reductions (basename, spelled as a lambda — `.map(basename)` passes the index as
-basename's *suffix* argument), the platform-literal session-dir assertion, a `file://` cwd that now
-refuses where pi refuses, and the `cmd` quoting chain (verbatim arguments, then the outer pair `/s`
-strips).
-
-Two remain, and neither is an edit I can verify from Linux:
-
-- **The `.cmd` shim cannot find its own directory.** It is located and runs, but `%~dp0` expanded to the
-  *caller's* cwd (the repo root) rather than the batch file's directory, so it looked for
-  `pi-ctx.mjs` one level up: `Error: Cannot find module D:\a\pi-xray\pi-xray\pi-ctx.mjs`. Either
-  `%0` under a PATH lookup does not carry the resolved path the way the usual account claims, or the
-  wrapper quotes change how cmd resolves it — and each guess costs a CI round trip that only Windows
-  can answer. Candidates, cheapest first: (a) invoke the shim by **absolute path** in the test, which
-  tests the shim but not PATH lookup; (b) make the shim probe — `if not exist "%~dp0pi-ctx.mjs"` then
-  try `..\bin\`; (c) install by *copying* the shim into a PATH directory with the repo path written
-  into it, which is what npm's `.cmd` shims effectively are. (c) is the most robust and the least like
-  a symlink install.
-- **Test 35, the drive-letter pair.** `samePath` says equal where pi's `pathsEqual` says false on a real
-  Windows box. pi's implementation has been read and quoted — `getPathComparisonKey` is
-  `getPlatformPathApi().resolve(p)`, lowercased when the api is win32 — so folding is *not* the
-  disagreement. The remaining suspect is how the api is selected (call time vs module load) and what
-  `resolve` does with a POSIX-shaped input on win32. This is the item that plausibly needs the platform
-  rather than more reading.
-
-Windows stays documented as *in progress*, not supported. The CI question that follows from stopping
-here — keep the leg red as a signal, or make it advisory until these two close — is a call for the
-owner, not a default.

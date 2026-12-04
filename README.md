@@ -84,8 +84,13 @@ The launcher sits beside the code rather than in a `bin` of its own because `%~d
 the running `.cmd` — is how it finds the `.mjs`, and a copied or linked shim names the *copy's*
 directory. Extensionless files are not what `cmd.exe` runs from `PATH`, which is the whole reason the
 `.cmd` exists. **Status:** launchers and module loading are exercised by the Windows CI leg; the
-session-directory logic is not yet passing there, so Windows is *in progress*, not supported — see
-*Portability*.
+session-directory logic is not yet passing there (see *Portability*).
+
+**Update, same day: supported.** All 72 tests pass on `windows-latest` across Node 22, 24 and 26. Nine
+Linux-invisible defects stood between the two states — module specifiers, `split("/")`, two literal POSIX
+paths, a `file://` cwd that had to refuse where pi refuses, the `cmd` quoting chain, a shim that could
+not locate its own code, and an assertion that assumed the host was case-sensitive. "We tested on
+Windows" is only worth what the CI matrix says it is.
 
 Inside pi this needs no `PATH` edit: pi prepends its agent `bin/` directory to
 `PATH` for every shell command it runs (`utils/shell.js`, `getShellEnv`), so all
