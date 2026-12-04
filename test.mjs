@@ -864,9 +864,16 @@ test("path comparison agrees with pi — including the Windows case-fold", () =>
     Object.defineProperty(process, "platform", { value: real, configurable: true });
   }
   assert.equal(process.platform, real, "the platform flip leaked out of the test");
-  // And the fold is a fold, not an accident of these strings: on a case-sensitive platform the same
-  // pair must compare unequal. (Outside the flip — inside it, folding is on and `true` is correct.)
-  assert.equal(libSession.samePath("/Pi/Sessions", "/pi/sessions"), false);
+  // And the fold is a fold, not an accident of these specific strings. Note what the assertion is
+  // *about*: the library follows the platform, so the expected value is the platform's own property —
+  // case-insensitive on Windows, sensitive here. Spelling it `false` was the third host assumption in
+  // this file (after split("/") and the literal "/xray-only"): it passed on Linux and macOS by
+  // assuming the machine it ran on, and failed on Windows for doing the right thing.
+  const caseInsensitive = process.platform === "win32";
+  assert.equal(libSession.samePath("/Pi/Sessions", "/pi/sessions"), caseInsensitive,
+    "folding must follow the platform, not the shape of the strings");
+  assert.equal(libSession.samePath("/Pi/Sessions", "/pi/sessions"), pi.pa.pathsEqual("/Pi/Sessions", "/pi/sessions"),
+    "and it must agree with pi's own key on the host's platform");
 });
 
 test("resolving a custom directory creates nothing", () => {
