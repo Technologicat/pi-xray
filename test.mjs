@@ -523,13 +523,15 @@ test("installed on PATH, it still runs — by symlink on POSIX, by .cmd on Windo
       { encoding: "utf8" });
     assert.equal(ps.status, 0, `installer failed:\n${ps.stderr}${ps.stdout}`);
 
-    // cmd.exe is still how a .cmd is started (spawning one directly is refused), `/d /s` with the
-    // command wrapped in one outer pair because /s strips exactly that pair.
-    const r = spawnSync(process.env.ComSpec || "cmd.exe",
-      ["/d", "/s", "/c", `"${join(winbin, "pi-ctx.cmd")}" --session "${path}" --agent-dir "${agent}"`],
-      { encoding: "utf8", windowsVerbatimArguments: true,
-        env: { ...process.env, PATH: `${winbin};${process.env.PATH}` } });
-    assert.equal(r.status, 0, `cmd exited ${r.status}:\n${r.stderr}`);
+    // Invoke it the way a Windows user does. cmd.exe's /c quoting rules are a bottomless pit — three
+    // forms were tried on real runners and each failed a different way — and PowerShell is the default
+    // interactive shell anyway, so this is the more realistic path as well as the parseable one: a
+    // single-quoted call string, where PS treats single quotes as literal and needs no backslash
+    // escaping. Node passes the string as one argument, so nothing re-quotes it.
+    const call = `& '${join(winbin, "pi-ctx.cmd")}' --session '${path}' --agent-dir '${agent}'`;
+    const r = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", call],
+      { encoding: "utf8", env: { ...process.env, PATH: `${winbin};${process.env.PATH}` } });
+    assert.equal(r.status, 0, `powershell exited ${r.status}:\n${r.stderr}`);
     out = r.stdout;
   } else {
     const dir = mkdtempSync(join(tmpdir(), "pi-ctx-install-"));
