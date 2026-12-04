@@ -61,7 +61,7 @@ import { writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  pickSessionPath, agentDirFrom, sessionDirFor, sessionFiles,
+  pickSessionPath, agentDirFrom, sessionDirFor, resolveSessionDir, sessionFiles,
   loadEntries, leafTips, branchOf, headerId, realpathOr, findPiDist,
 } from "../lib/session.mjs";
 import { computeUsage } from "../lib/context.mjs";
@@ -671,9 +671,9 @@ function fitDocument(entries, baseKnobs, explicit, budget, render) {
 // Arguments
 // ---------------------------------------------------------------------------
 
-const WITH_VALUE = new Set(["session", "cwd", "agent-dir", "leaf", "budget", "o",
+const WITH_VALUE = new Set(["session", "cwd", "agent-dir", "leaf", "budget", "o", "session-dir",
   "tools", "results", "args", "thinking", "summaries", "user", "text", "turns", "since"]);
-const BOOL = new Set(["context", "branches", "all", "last", "help", "transcript"]);
+const BOOL = new Set(["context", "branches", "all", "last", "help", "transcript", "any-cwd"]);
 
 function parseArgs(argv) {
   const flags = {};
@@ -726,6 +726,7 @@ const HELP = `pi-transcript — a pi session as a chat worth reading
   --since WHEN        render from WHEN on: 2026-11-26, 2026-11-26T08:00, or -6h / -3d
 
   --session FILE · --cwd DIR · --agent-dir DIR · --last · --leaf ID
+  --session-dir DIR (a custom store, pi 1.8.0) · --any-cwd (do not filter it by cwd)
 
 The transcript is the file's record: it includes work pi's context has already
 forgotten (everything before the last compaction). --context is the working set
@@ -762,13 +763,17 @@ async function main() {
   // ---- pick the sessions ---------------------------------------------------
   let paths;
   if (flags.all) {
-    const dir = sessionDirFor(cwd, agentDir);
-    paths = sessionFiles(dir);
-    if (!paths.length) fail(1, `no session files in ${dir}\n(try --cwd DIR, or --session FILE)`);
+    const { dir, filterCwd } = resolveSessionDir({ cwd, agentDir, flags });
+    paths = sessionFiles(dir, filterCwd);
+    if (!paths.length) {
+      fail(1, filterCwd
+        ? `no session files for ${cwd} in ${dir}\n(try --any-cwd to list the whole store, --cwd DIR, or --session FILE)`
+        : `no session files in ${dir}\n(try --cwd DIR, --session-dir DIR, or --session FILE)`);
+    }
   } else {
     paths = [pickSessionPath({
-      session: flags.session, cwd, agentDir,
-      honorEnv: !flags.cwd && !flags.last,
+      session: flags.session, cwd, agentDir, flags,
+      honorEnv: !flags.cwd && !flags.last && !flags["session-dir"] && !flags["any-cwd"],
     })];
   }
 

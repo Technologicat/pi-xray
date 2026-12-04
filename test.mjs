@@ -20,7 +20,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, readFileSync, symlinkSync, chmodSync, mkdirSync, existsSync } from "node:fs";
+import { mkdtempSync, writeFileSync, readFileSync, symlinkSync, chmodSync, mkdirSync, existsSync, utimesSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -35,10 +35,12 @@ import {
 // pi internals under mirror (the same imports the tool uses)
 // ---------------------------------------------------------------------------
 
-import { readdirSync } from "node:fs";
-const RELEASES = join(process.env.HOME, ".pi/agent/install/releases");
-const DIST = join(RELEASES, readdirSync(RELEASES).sort().at(-1),
-  "node_modules/@earendil-works/pi-coding-agent/dist");
+// One answer to "where is pi", shared with the tools instead of duplicated. The first
+// version of this line sorted the releases directory as strings, which ranks 1.9.0 above
+// 1.10.0 — a second and subtly wrong answer to the very question the tools answer, sitting
+// in the file whose job is to notice when they are wrong.
+const { findPiDist } = await import("./lib/session.mjs");
+const DIST = findPiDist().dist;
 const pi = {
   sm: await import(join(DIST, "core/session-manager.js")),
   cp: await import(join(DIST, "core/compaction/compaction.js")),
@@ -633,24 +635,173 @@ test("lib/session.mjs agrees with pi about the session directory, on hostile cwd
   }
 });
 
-test("PI_XRAY_SESSION_DIR is ours, not pi's — and the prefix is the whole point", () => {
-  // pi 1.7.0 defines no session-directory variable at all (its dist/ contains no such
-  // string; PI_CODING_AGENT_DIR is the agent dir, not the session dir). The earlier
-  // name here implied a precedence pi does not implement, and the failure mode of
-  // that is the nasty kind: pi keeps writing to the encoded path while this tool
-  // reads elsewhere, and the readout says "no sessions" about a directory full of
-  // them. Both halves asserted, so a rename back to a pi-shaped name fails here.
-  const prev = process.env.PI_XRAY_SESSION_DIR;
-  process.env.PI_XRAY_SESSION_DIR = "/tmp/somewhere-else";
-  try {
-    assert.equal(libSession.sessionDirFor("/home/someone/x", "/tmp/agent"), "/tmp/somewhere-else");
-    assert.notEqual(libSession.sessionDirFor("/home/someone/x", "/tmp/agent"),
-      pi.sm.getDefaultSessionDir("/home/someone/x", "/tmp/agent"),
-      "pi honors a variable it does not define — or ours stopped being ours");
-  } finally {
-    if (prev === undefined) delete process.env.PI_XRAY_SESSION_DIR;
-    else process.env.PI_XRAY_SESSION_DIR = prev;
-  }
+test("PI_XRAY_SESSION_DIR still means exactly this directory — and wins over pi's own knobs", () => {
+  // Ours is the pointer a test or a CI job uses to say "read THIS directory, full
+  // stop", so it outranks pi's three selectors and it does not filter (what is in
+  // the directory is what is there). That is also why the name keeps the PI_XRAY
+  // prefix: pi does not honor it, and a name claiming otherwise would be a claim
+  // about who is listening. It used to be asserted that pi honors *no* session-dir
+  // variable at all — see the inversion below for what changed in 1.8.0.
+  const r = libSession.resolveSessionDir({
+    cwd: "/home/someone/x", agentDir: "/tmp/agent",
+    flags: { "session-dir": "/flagged" },
+    env: { PI_CODING_AGENT_SESSION_DIR: "/from-env", PI_XRAY_SESSION_DIR: "/xray-only" },
+  });
+  assert.equal(r.dir, "/xray-only");
+  assert.equal(r.filterCwd, null, "our override points at a directory, not a project inside one");
+  assert.equal(r.source, "PI_XRAY_SESSION_DIR");
+
+  // sessionDirFor() is now the pure encoding, with no env in it: one function, one
+  // rule, so "what would pi write" stays answerable without a pristine environment.
+  assert.equal(libSession.sessionDirFor("/home/someone/x", "/tmp/agent"),
+    pi.sm.getDefaultSessionDir("/home/someone/x", "/tmp/agent"));
+});
+
+// ---------------------------------------------------------------------------
+// The custom session directory (pi 1.8.0: --session-dir, PI_CODING_AGENT_SESSION_DIR,
+// the `sessionDir` setting). See the note in lib/session.mjs for why this changed
+// what "find the session" means.
+//
+// The part that matters here is the *shape*: sessions land FLAT in the chosen
+// directory, so one directory can hold several projects. pi's answer is to filter
+// by the cwd recorded in each file's header (sessionCwdMatches — and a file whose
+// header carries no cwd does not match), and to treat a custom directory equal to
+// the cwd's own default as plain default storage, i.e. no filter.
+//
+// This block inverts an assertion that was true when written. Under pi 1.7.0 the
+// string PI_CODING_AGENT_SESSION_DIR appeared nowhere in pi's dist/, and a tool that
+// honored a variable its subject does not read is worse than a tool with fewer
+// features: pi keeps writing to the encoded path while the reader watches an empty
+// directory and reports "no sessions" about a store full of them. On 1.8.0 the
+// polarity flips — the same fidelity argument that refused the variable now demands
+// it, because pi really does write elsewhere and these tools would then be reading
+// the wrong place. Kept as a test rather than a comment because the next reader
+// needs to know which side was argued, not just which side won.
+// ---------------------------------------------------------------------------
+
+/** A session file with a chosen cwd in its header and a chosen mtime. cwd: null omits the field. */
+function sessionFileAt(dir, id, cwd, mtimeMs) {
+  const header = { type: "session", version: 3, id, timestamp: new Date(mtimeMs ?? Date.now()).toISOString() };
+  if (cwd !== null) header.cwd = cwd;
+  const p = join(dir, `${id}.jsonl`);
+  writeFileSync(p, JSON.stringify(header) + "\n");
+  if (mtimeMs) utimesSync(p, new Date(mtimeMs), new Date(mtimeMs));
+  return p;
+}
+
+test("pi's session-dir precedence, in pi's order: flag > env > setting > default", () => {
+  const agent = join(mkdtempSync(join(tmpdir(), "pi-ctx-sessdir-")), "agent");
+  const cwd = mkdtempSync(join(tmpdir(), "pi-ctx-sessdir-cwd-"));
+  const flagged = join(cwd, "flagged");
+  const fromEnv = join(cwd, "from-env");
+  // The setting is documented as relative-to-cwd, which is the one case a naive
+  // resolve() gets wrong by resolving against the process cwd instead.
+  const setting = "setting-relative";
+  mkdirSync(agent, { recursive: true });
+  writeFileSync(join(agent, "settings.json"), JSON.stringify({ sessionDir: setting }));
+
+  const all = libSession.resolveSessionDir({
+    cwd, agentDir: agent,
+    flags: { "session-dir": flagged },
+    env: { PI_CODING_AGENT_SESSION_DIR: fromEnv },
+  });
+  assert.equal(all.dir, flagged);
+  assert.equal(all.source, "--session-dir");
+
+  const envWins = libSession.resolveSessionDir({
+    cwd, agentDir: agent, flags: {}, env: { PI_CODING_AGENT_SESSION_DIR: fromEnv },
+  });
+  assert.equal(envWins.dir, fromEnv);
+  assert.equal(envWins.source, "PI_CODING_AGENT_SESSION_DIR");
+
+  const fromSetting = libSession.resolveSessionDir({ cwd, agentDir: agent, flags: {}, env: {} });
+  assert.equal(fromSetting.dir, join(cwd, setting), "the setting must resolve from cwd, not from here");
+  assert.equal(fromSetting.source, "settings.json");
+
+  const none = libSession.resolveSessionDir({ cwd, agentDir: agent, flags: {}, env: {}, readSettings: false });
+  assert.equal(none.dir, libSession.sessionDirFor(cwd, agent));
+  assert.equal(none.custom, false);
+  assert.equal(none.filterCwd, null);
+});
+
+test("a custom directory holds several projects, so the cwd inside the file decides", () => {
+  const store = mkdtempSync(join(tmpdir(), "pi-ctx-custom-"));
+  const cwdA = mkdtempSync(join(tmpdir(), "pi-ctx-cwdA-"));
+  const cwdB = mkdtempSync(join(tmpdir(), "pi-ctx-cwdB-"));
+  // A is the session we want but the OLDER file: recency alone must not win here,
+  // or the readout answers about a different project than the one asked for.
+  const mine = sessionFileAt(store, "mine", cwdA, 1000);
+  sessionFileAt(store, "theirs", cwdB, 9000);
+  sessionFileAt(store, "headerless", null, 8000);
+
+  const r = libSession.resolveSessionDir({
+    cwd: cwdA, agentDir: "/tmp/agent", flags: {}, env: { PI_CODING_AGENT_SESSION_DIR: store },
+  });
+  assert.equal(r.custom, true);
+  assert.equal(libSession.pickSessionPath({ cwd: cwdA, agentDir: "/tmp/agent", flags: {}, env: { PI_CODING_AGENT_SESSION_DIR: store } }), mine);
+  assert.deepEqual(libSession.sessionFiles(store, r.filterCwd).map((p) => p.split("/").pop()),
+    ["mine.jsonl"], "a foreign cwd, or a file with no cwd, must not be offered");
+
+  // The escape hatch, mirroring SessionManager.listAll(): look at everything in the
+  // directory, which is what "--last across the store" means.
+  assert.deepEqual(libSession.sessionFiles(store, null).map((p) => p.split("/").pop()),
+    ["theirs.jsonl", "headerless.jsonl", "mine.jsonl"]);
+  assert.equal(
+    libSession.pickSessionPath({ cwd: cwdA, agentDir: "/tmp/agent", flags: { "any-cwd": true }, env: { PI_CODING_AGENT_SESSION_DIR: store } }),
+    join(store, "theirs.jsonl"));
+});
+
+test("a custom directory that equals the default is default storage: no filter", () => {
+  // pi's own nuance, and the reason the filter cannot be "custom dir set": pass the
+  // default path explicitly and pi treats it as ordinary storage (SessionManager
+  // normalizes it away with pathsEqual). A store grouped by cwd needs no per-file
+  // cwd check — the directory already is the filter, and applying the other rule
+  // would drop files whose header pi never required.
+  const agent = join(mkdtempSync(join(tmpdir(), "pi-ctx-eqdef-")), "agent");
+  const cwd = mkdtempSync(join(tmpdir(), "pi-ctx-eqdef-cwd-"));
+  const def = libSession.sessionDirFor(cwd, agent);
+  mkdirSync(def, { recursive: true });
+  const p = sessionFileAt(def, "no-cwd-in-header", null, 1000);
+  const r = libSession.resolveSessionDir({ cwd, agentDir: agent, flags: { "session-dir": def + "/" }, env: {} });
+  assert.equal(r.custom, false, "the default path named explicitly is still the default");
+  assert.equal(r.filterCwd, null);
+  assert.equal(libSession.pickSessionPath({ cwd, agentDir: agent, flags: { "session-dir": def + "/" }, env: {} }), p);
+});
+
+test("our view of a custom directory agrees with SessionManager.list()", async () => {
+  // The fidelity test, and the only one that can catch us mis-reading pi's filter:
+  // pi builds the list itself, header scan and all, so this asserts the behavior and
+  // not our paraphrase of it. (Linux-only assumption inherited from the rest of the
+  // suite: fixture paths come from tmpdir() and are compared after resolve, with no
+  // realpath on either side.)
+  const store = mkdtempSync(join(tmpdir(), "pi-ctx-list-"));
+  const cwdA = mkdtempSync(join(tmpdir(), "pi-ctx-listA-"));
+  const cwdB = mkdtempSync(join(tmpdir(), "pi-ctx-listB-"));
+  sessionFileAt(store, "a1", cwdA, 1000);
+  sessionFileAt(store, "a2", cwdA, 2000);
+  sessionFileAt(store, "b1", cwdB, 3000);
+  sessionFileAt(store, "headerless", null, 4000);
+
+  const infos = await pi.sm.SessionManager.list(cwdA, store);
+  const theirs = infos.map((i) => i.path).sort();
+  const ours = libSession.sessionFiles(store, libSession.resolveSessionDir({
+    cwd: cwdA, agentDir: "/tmp/agent", flags: { "session-dir": store }, env: {},
+  }).filterCwd).sort();
+  assert.deepEqual(ours, theirs, "pi and pi-xray disagree about which sessions belong to a cwd");
+  assert.equal(theirs.length, 2, "fixture wrong: expected a1+a2 to match, and nothing else");
+});
+
+test("resolving a custom directory creates nothing", () => {
+  // The read-only contract extends to the new selectors: pi creates the directory on
+  // write, and a reader that "just checks" leaves one behind for every path anyone
+  // ever mistypes.
+  const agent = join(mkdtempSync(join(tmpdir(), "pi-ctx-nocreate-")), "agent");
+  const cwd = mkdtempSync(join(tmpdir(), "pi-ctx-nocreate-cwd-"));
+  const missing = join(cwd, "never-made-this");
+  const r = libSession.resolveSessionDir({ cwd, agentDir: agent, flags: {}, env: { PI_CODING_AGENT_SESSION_DIR: missing } });
+  assert.equal(r.dir, missing);
+  assert.equal(existsSync(missing), false, "resolution created a session directory");
+  assert.equal(libSession.sessionFiles(missing, cwd).length, 0);
 });
 
 test("reading never creates the session directory; pi's own helper does", () => {
@@ -695,7 +846,8 @@ test("the seam is one-directional: no library imports the CLI, and format import
   assert.doesNotMatch(src("lib/format.mjs"), /from\s+["']\.\/|from\s+["']\.\.\//,
     "lib/format.mjs is no longer a leaf");
   // And the libraries really do expose the surface the next tool needs.
-  for (const n of ["findPiDist", "loadEntries", "leafTips", "branchOf", "sessionDirFor", "sessionFiles"]) {
+  for (const n of ["findPiDist", "loadEntries", "leafTips", "branchOf", "sessionDirFor", "sessionFiles",
+    "resolveSessionDir", "sessionCwdOf"]) {
     assert.equal(typeof libSession[n], "function", `lib/session.mjs missing ${n}`);
   }
   for (const n of ["computeUsage", "growthStats", "breakdown", "compactionSettings", "statusOf", "modelMeta"]) {
@@ -1374,4 +1526,101 @@ test("the command registers and notifies; with no model it says so instead of di
   assert.equal(bare.length, 1);
   assert.match(bare[0].x, /no active model/);
   assert.equal(bare[0].l, "warning");
+});
+
+// ---------------------------------------------------------------------------
+// --session-dir at the CLI boundary
+//
+// The library tests above prove `resolveSessionDir` is right; they cannot prove the
+// tools call it. When the flag landed, `flags` was threaded into `pickSessionPath` in
+// two of three tools and not in pi-salvage, which therefore kept reading the encoded
+// default and reported that nothing was there — exactly the failure the feature exists
+// to remove, with every library assertion still green. A wiring omission is invisible
+// to a unit test by construction, so these run the processes.
+//
+// The store is deliberately a mixture: our session, and a *newer* one belonging to
+// another cwd. Recency-only discovery would answer with the neighbour's 40 000 tokens,
+// which is wrong in the way that goes unnoticed — a number, plausible, from the wrong
+// project.
+// ---------------------------------------------------------------------------
+
+test("newest release is a version comparison, not a string comparison", () => {
+  // The bug this pins arrives with pi 1.10.0: `readdirSync(...).sort().at(-1)` ranks
+  // "1.9.0" above "1.10.0", so the fallback path (used when current-version is absent)
+  // would import the older pi's accounting and report numbers that are merely wrong.
+  const dir = mkdtempSync(join(tmpdir(), "pi-xray-releases-"));
+  for (const name of ["1.7.0", "1.9.0", "1.10.0", "dev"]) mkdirSync(join(dir, name));
+  assert.equal(libSession.newestRelease(dir), "1.10.0");
+  // A directory of nothing but junk answers undefined rather than picking a stranger.
+  const odd = mkdtempSync(join(tmpdir(), "pi-xray-releases-odd-"));
+  mkdirSync(join(odd, "notes"));
+  assert.equal(libSession.newestRelease(odd), undefined);
+});
+
+test("--session-dir is honored by each tool, not only by the library", () => {
+  const store = mkdtempSync(join(tmpdir(), "pi-xray-store-"));
+  const cwd = mkdtempSync(join(tmpdir(), "pi-xray-cwd-"));
+  const writeInto = (dir, name, entries, mtimeMs) => {
+    const p = join(dir, name);
+    writeFileSync(p, entries.map((e) => JSON.stringify(e)).join("\n") + "\n");
+    utimesSync(p, new Date(mtimeMs), new Date(mtimeMs));
+    return p;
+  };
+
+  const mine = writeInto(store, "01aaa-target.jsonl", [
+    header(cwd), system("s1", null), user("u1", "s1", "hello from the custom store", 2),
+    asst("a1", "u1", { total: 9_000, sec: 3, stop: "toolUse" }),
+    asst("k1", "a1", { total: null, sec: 4, stop: "length", thinking: "a thought pi cut off" }),
+  ], 1_000);
+  const neighbour = writeInto(store, "01bbb-other.jsonl", [
+    header("/home/other/project"), system("s2", null), user("u2", "s2", "elsewhere entirely", 5),
+    asst("a2", "u2", { total: 40_000, sec: 6, stop: "stopOne" }),
+  ], 9_000);
+
+  const args = ["--cwd", cwd, "--session-dir", store];
+
+  // pi-ctx: the target session, and its number — asserted through --json so the check
+  // is on the value rather than on how the bar happens to space its thousands.
+  const ctx = runCli(CLI, [...args, "--json"]);
+  assert.equal(ctx.code, 0, ctx.err);
+  const j = JSON.parse(ctx.out);
+  assert.equal(j.session, mine, "read the wrong file out of the store");
+  // Not exactly 9 000: the round after the last one carrying provider usage has no
+  // usage of its own, so pi's estimate of it rides on top (9 011 here). The claim this
+  // test makes is "ours and not the neighbour's", so it is stated as a band rather
+  // than as a number that would move with pi's estimator.
+  assert.ok(j.tokens >= 9_000 && j.tokens < 10_000,
+    `read the neighbour's context (${j.tokens}); ours is ~9 000 plus pi's trailing estimate`);
+
+  // pi-transcript: our prose, and not theirs.
+  const tr = runCli(TRANSCRIPT, [...args, "--budget", "4000"]);
+  assert.equal(tr.code, 0, tr.err);
+  assert.match(tr.out, /hello from the custom store/);
+  assert.doesNotMatch(tr.out, /elsewhere entirely/);
+
+  // pi-salvage: the tool that was missed. It has to find k1 in a foreign-looking
+  // directory, which only happens if the flag reached the picker.
+  const sv = runCli(SALVAGE, args);
+  assert.match(sv.out, /k1/, "pi-salvage did not look in --session-dir");
+  assert.match(sv.out, /length/);
+
+  // The env var answers with no flag at all — which is what makes a bare `pi-ctx`
+  // inside a `--session-dir` pi work, since pi's own flag stays in its own process.
+  const viaEnv = runCli(CLI, ["--cwd", cwd, "--json"],
+    { env: { ...process.env, PI_CODING_AGENT_SESSION_DIR: store } });
+  assert.equal(JSON.parse(viaEnv.out).session, mine);
+
+  // --any-cwd is the explicit "the whole store" (pi's listAll): now the neighbour is
+  // simply the newest file, and the readout says so without being asked twice.
+  const any = runCli(CLI, ["--session-dir", store, "--any-cwd", "--last", "--json"]);
+  assert.equal(any.code, 0, any.err);
+  assert.equal(JSON.parse(any.out).session, neighbour);
+
+  // And a cwd with nothing in the store is a refusal that names the store, not a
+  // silent fallthrough to whatever the encoded default happens to hold.
+  const stranger = mkdtempSync(join(tmpdir(), "pi-xray-stranger-"));
+  const none = runCli(CLI, ["--cwd", stranger, "--session-dir", store]);
+  assert.equal(none.code, 1);
+  assert.match(none.err, new RegExp(`no session files for ${stranger} in ${store}`));
+  assert.match(none.err, /--any-cwd/);
 });

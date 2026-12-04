@@ -98,7 +98,7 @@ import { join, resolve } from "node:path";
 // the other tools in this repo (pi-salvage, pi-transcript) without dragging a
 // renderer, a color table, or an argument parser along with them.
 import {
-  findPiDist, agentDirFrom, sessionDirFor, sessionFiles, pickSessionPath,
+  findPiDist, agentDirFrom, sessionDirFor, resolveSessionDir, sessionFiles, pickSessionPath,
   loadEntries, leafTips, branchOf, headerId, realpathOr,
 } from "../lib/session.mjs";
 import {
@@ -208,8 +208,8 @@ function fail(code, msg) {
 // Argument parsing
 // ============================================================================
 
-const FLAGS_WITH_VALUES = new Set(["session", "cwd", "agent-dir", "leaf", "history", "width"]);
-const FLAGS_BOOL = new Set(["last", "all", "branches", "json", "help", "no-color"]);
+const FLAGS_WITH_VALUES = new Set(["session", "cwd", "agent-dir", "leaf", "history", "width", "session-dir"]);
+const FLAGS_BOOL = new Set(["last", "all", "branches", "json", "help", "no-color", "any-cwd"]);
 
 function parseArgs(argv) {
   const flags = {};
@@ -250,6 +250,11 @@ const HELP = `pi-ctx — context-usage readout for a pi session
   pi-ctx --json                machine-readable
 
   --cwd DIR        resolve the session directory for another working directory
+  --session-dir DIR  custom session store (pi 1.8.0's --session-dir, which pi keeps
+                     to itself — env $PI_CODING_AGENT_SESSION_DIR or the sessionDir
+                     setting are visible to us without it; this flag is for when
+                     neither is set)
+  --any-cwd        in a custom store, list every project's files, not only this cwd's
   --agent-dir DIR  pi config dir (default $PI_CODING_AGENT_DIR, ~/.pi/agent)
   --leaf ID        read the branch ending at entry ID instead of the file tip
   --width N        bar width in characters (default 30)
@@ -448,8 +453,8 @@ async function main() {
   // look (--cwd/--last/--all mean "that directory's sessions", while inside pi the
   // env var names the session you are typing in).
   const sessionPath = pickSessionPath({
-    session: flags.session, cwd, agentDir,
-    honorEnv: !flags.cwd && !flags.last && !flags.all,
+    session: flags.session, cwd, agentDir, flags,
+    honorEnv: !flags.cwd && !flags.last && !flags.all && !flags["session-dir"] && !flags["any-cwd"],
   });
 
   const { entries, skipped } = loadEntries(sessionPath);
@@ -462,9 +467,9 @@ async function main() {
 
   // ---- --all: one row per session of this directory --------------------------
   if (flags.all) {
-    const dir = sessionDirFor(cwd, agentDir);
+    const { dir, filterCwd } = resolveSessionDir({ cwd, agentDir, flags });
     const rows = [];
-    for (const f of sessionFiles(dir)) {
+    for (const f of sessionFiles(dir, filterCwd)) {
       const { entries: es } = loadEntries(f);
       if (!es.length) continue;
       const u = computeUsage(pi, es, undefined);
@@ -654,7 +659,7 @@ if (IS_MAIN) {
 // the whole point of having a surface at all.
 export {
   // reading and discovery
-  loadEntries, leafTips, branchOf, sessionDirFor, pickSessionPath,
+  loadEntries, leafTips, branchOf, sessionDirFor, resolveSessionDir, pickSessionPath,
   agentDirFrom, findPiDist, headerId,
   // the accounting
   computeUsage, growthStats, breakdown, compactionSettings, statusOf,

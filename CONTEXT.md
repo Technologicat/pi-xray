@@ -71,13 +71,23 @@ path, no `pi-salvage`, and the retired loose `recover-thinking`. The fix, next t
   (symlink, per machine, not in git — a fresh box needs `fleet-pull pi-xray` plus that one line). Entry
   points keep `.mjs`: without a `package.json` `type`, Node reads an extensionless file as CommonJS and
   the top-level `import` is a syntax error at exec time. The typed name comes from the symlink.
-- The session-directory override is **`PI_XRAY_SESSION_DIR`**, honored by every tool in this repo and
-  **not a pi variable** — `lib/session.mjs` records why the name refuses both pi's shape and a single
-  CLI's.
-- pi dist used for imports:
-  `~/.pi/agent/install/releases/1.7.0/node_modules/@earendil-works/pi-coding-agent/dist` — pi's own
-  accounting is imported, never reimplemented. A pi upgrade that moves these files is the thing that
-  breaks this tool first; run the tests after an upgrade.
+- **pi 1.8.0 (absorbed 2026-12-04)** added the custom session directory — `--session-dir`,
+  `$PI_CODING_AGENT_SESSION_DIR`, the `sessionDir` setting, plus `SessionManager.getCustomSessionDir()`.
+  The tools now mirror pi's rule for the new shape: a custom store holds files **flat**, so one store
+  can hold several projects and listing it must filter by the `cwd` in each file's header (`--any-cwd`
+  asks for the whole store, pi's `listAll`), and a chosen directory equal to the default counts as
+  ordinary storage with no filter. `--session-dir` on *our* command line exists because pi's flag is
+  process-local and invisible to a second reader. The 1.7.0-era refusal of pi's variable name is kept
+  as an **inverted test** with its reason, not deleted.
+- The session-directory override **`PI_XRAY_SESSION_DIR`** still means *read exactly this directory,
+  no cwd filter*, is still not read by pi, and still outranks the three selectors above — that is what
+  a test, a CI job, or an archived tree needs.
+- pi dist for imports is **resolved, never hardcoded**: `$PI_PACKAGE_DIR` → `$PI_MANAGED_INSTALL_ROOT`
+  → `install/current-version` → newest release directory (**version comparison**, not string sort — a
+  string sort ranks 1.9.0 over 1.10.0) → walk up from the `pi` binary. Today that lands on
+  `releases/1.8.0/…`. pi's accounting is imported, never reimplemented, so an upgrade that moves these
+  files breaks this tool first: **run the tests after every upgrade** — that is how 1.8.0 was absorbed
+  (64 green before the session, 71 after).
 - Node on the fleet: maia 24.16, pleione 26.13, electra 24.18.
 - Session files are read-only here by contract: pi's `loadEntriesFromFile()` appends a newline, which is
   why the reader is hand-rolled and tolerant. Note that `pi-salvage` needs **no pi import at all** —

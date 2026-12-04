@@ -81,7 +81,7 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  pickSessionPath, agentDirFrom, sessionDirFor, sessionFiles,
+  pickSessionPath, agentDirFrom, sessionDirFor, resolveSessionDir, sessionFiles,
   loadEntries, leafTips, branchOf, headerId, realpathOr,
 } from "../lib/session.mjs";
 import { shortId } from "../lib/format.mjs";
@@ -220,8 +220,8 @@ function dump(entry) {
 // Arguments
 // ---------------------------------------------------------------------------
 
-const WITH_VALUE = new Set(["session", "cwd", "agent-dir", "branch"]);
-const BOOL = new Set(["live", "all", "json", "last", "help"]);
+const WITH_VALUE = new Set(["session", "cwd", "agent-dir", "branch", "session-dir"]);
+const BOOL = new Set(["live", "all", "json", "last", "help", "any-cwd"]);
 
 function parseArgs(argv) {
   const flags = {};
@@ -256,6 +256,9 @@ const HELP = `pi-salvage — recover the thinking of turns pi cut off mid-round
 
   --session FILE     a particular .jsonl
   --cwd DIR          another directory's sessions (outranks $PI_SESSION_FILE)
+  --session-dir DIR  custom session store (pi 1.8.0; see --help of pi-ctx for why
+                     pi's own flag is invisible to us)
+  --any-cwd          in a custom store, every project's files, not only this cwd's
   --agent-dir DIR    pi config dir (default $PI_CODING_AGENT_DIR, ~/.pi/agent)
   --last             newest session of the directory, ignoring $PI_SESSION_FILE
 
@@ -298,7 +301,8 @@ async function main() {
 
   const agentDir = agentDirFrom(flags);
   const cwd = resolve(flags.cwd ?? process.cwd());
-  const honorEnv = !flags.cwd && !flags.last && !flags.all;
+  const honorEnv = !flags.cwd && !flags.last && !flags.all
+    && !flags["session-dir"] && !flags["any-cwd"];
 
   /**
    * One session's listing: filter its killed turns, print them, hand the rows back.
@@ -354,9 +358,13 @@ async function main() {
   // `session:` header, rather than a new column. Two layouts in one tool is the kind
   // of asymmetry that makes output hard to read and harder to diff.
   if (flags.all) {
-    const dir = sessionDirFor(cwd, agentDir);
-    const files = sessionFiles(dir);
-    if (!files.length) fail(1, `no session files in ${dir}\n(try --cwd DIR, or --session FILE)`);
+    const { dir, filterCwd } = resolveSessionDir({ cwd, agentDir, flags });
+    const files = sessionFiles(dir, filterCwd);
+    if (!files.length) {
+      fail(1, filterCwd
+        ? `no session files for ${cwd} in ${dir}\n(try --any-cwd to list the whole store, --cwd DIR, or --session FILE)`
+        : `no session files in ${dir}\n(try --cwd DIR, --session-dir DIR, or --session FILE)`);
+    }
     let total = 0;
     for (const f of files) {
       const { rows } = listSession(f, loadEntries(f).entries, { header: true });
@@ -366,7 +374,7 @@ async function main() {
     return 0;
   }
 
-  const path = pickSessionPath({ session: flags.session, cwd, agentDir, honorEnv });
+  const path = pickSessionPath({ session: flags.session, cwd, agentDir, honorEnv, flags });
   const { entries } = loadEntries(path);
   if (!entries.length) fail(1, `${path} has no parseable entries`);
   const { branches } = branchIndex(entries);

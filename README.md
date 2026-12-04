@@ -42,7 +42,7 @@ gufo/flash-next  thinking=medium  session 01a231ee…
   OK
   compaction fires when used > 245 760 (keepRecent 20 000)
   per-round output cap 16 384 tokens — thinking is charged against it
-  pi 1.7.0 · as of 14:27:18 UTC
+  pi 1.8.0 · as of 14:27:18 UTC
 ```
 
 ## Install
@@ -80,7 +80,7 @@ ln -s ~/Documents/koodit/pi-xray/bin/pi-ctx.mjs ~/.local/bin/pi-ctx
 The tool reads, and never writes; see [Tests](#tests) for why that is a contract
 rather than a preference.
 
-Works with pi 1.7.x. It imports pi's accounting functions by path rather than
+Works with pi 1.7.x and 1.8.x. It imports pi's accounting functions by path rather than
 reimplementing them, so a pi that moves those files shows up as a loud failure
 naming the paths it tried — never as a plausible-looking wrong number.
 
@@ -96,6 +96,8 @@ naming the paths it tried — never as a plausible-looking wrong number.
 | `pi-ctx --history [N]` | per-round timeline: tokens, delta, stop reason, level (default 15) |
 | `pi-ctx --json` | machine-readable (one object; `--all` emits NDJSON; `--branches`/`--history` add `branches`/`timeline` arrays) |
 | `--cwd DIR` | read another directory's sessions (outranks `$PI_SESSION_FILE`) |
+| `--session-dir DIR` | a custom session store (pi 1.8.0) — see *Where sessions live* |
+| `--any-cwd` | in a custom store, every project's files rather than only this cwd's |
 | `--agent-dir DIR` | pi config dir (default `$PI_CODING_AGENT_DIR`, `~/.pi/agent`) |
 | `--leaf ID` | read the branch ending at entry `ID` |
 | `--width N`, `--no-color` | bar width; plain output |
@@ -202,16 +204,27 @@ Three consequences of reading a file rather than living memory, all deliberate:
   that are pinned by tests — they are exactly the two readings of "aborted + zero
   usage" that are easy to get backwards.)
 - **Session selection**: the bare invocation reads `$PI_SESSION_FILE` (the
-  session you are typing in); `--cwd`, `--last` and `--all` mean "that
-  directory's sessions" and deliberately outrank the env var.
-- **`$PI_XRAY_SESSION_DIR`** overrides the session directory outright, for every tool in
-  this repo (it lives in the shared reader, not in one CLI). The prefix is
-  the point: **pi defines no session-directory variable** (pi 1.7.0 has none; it has
-  `PI_CODING_AGENT_DIR`, which is the config dir). An override named as though pi
-  honored it would have pi writing to one place while this tool read another — and
-  that failure looks exactly like "no sessions here", on a directory full of them.
-  Ours says whose behavior it changes, which is the difference between an override
-  and a lie. Use it for tests, CI, and reading an archived session tree.
+  session you are typing in); `--cwd`, `--last`, `--all`, `--session-dir` and
+  `--any-cwd` mean "that directory's sessions" and deliberately outrank the env var.
+- **Where sessions live** (pi 1.8.0). Default: `~/.pi/agent/sessions/<encoded cwd>/`. But
+  `--session-dir`, `$PI_CODING_AGENT_SESSION_DIR` and the `sessionDir` setting move them — and
+  in that case they land **flat** in the chosen directory, so one store can hold several
+  projects and the directory name no longer says which. These tools mirror pi's rule for that
+  shape: read the `cwd` out of each file's header and offer only the matches (`--any-cwd` for
+  the whole store, pi's own `listAll`), and treat a chosen directory equal to the default as
+  ordinary storage, where no filter applies. Our own `--session-dir` is needed only when
+  someone launches `pi --session-dir X` without also setting the env var or the setting — pi's
+  flag is process-local and invisible from outside, which is a limit of the second reader, not
+  a missing feature.
+- **`$PI_XRAY_SESSION_DIR`** overrides the session directory outright, for every tool in this
+  repo (it lives in the shared reader, not in one CLI), and outranks all three selectors above.
+  It is still not a pi variable, and the prefix is still the point — but *why* changed, and the
+  history is worth keeping. Under pi 1.7.0, `PI_CODING_AGENT_SESSION_DIR` was **refused** here:
+  pi honored no such variable, and an override pi does not share looks exactly like "no sessions
+  here" said about a directory full of them. pi 1.8.0 added the variable, and the same fidelity
+  argument then demanded honoring it. Ours survives because it means something different —
+  *read exactly this directory, with no cwd filter* — which is what a test, a CI job, or an
+  archived session tree needs. One test inverts the 1.7.0 assertion and records the reason.
 - **`cwd` is normalized before it is encoded**, the way pi normalizes it: tilde
   expansion, `file://`, relative-to-`$PWD`, trailing separators. Skipping this does
   not crash — it encodes a directory that does not exist and reports a session full
@@ -313,7 +326,7 @@ session: ~/.pi/agent/sessions/--home-jje-Documents-lmstudio_mcp-poseman--/2026-1
 | `--branch t1` | only the turns under leaf tip `t1` (or a tip id) |
 | `--all` | every session of this directory, one table each |
 | `--json` | one object per line |
-| `--session FILE`, `--cwd DIR`, `--agent-dir DIR`, `--last` | session selection, as in `pi-ctx` |
+| `--session FILE`, `--cwd DIR`, `--agent-dir DIR`, `--last`, `--session-dir DIR`, `--any-cwd` | session selection, as in `pi-ctx` |
 
 A **killed turn** is an assistant message whose `stopReason` is `length` (output limit: the
 thinking may be complete or mid-flight, and a tool call cut mid-stream is gone — its
