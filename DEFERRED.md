@@ -116,3 +116,15 @@ Exit test: a fixture where recent rounds keep thinking heads and far rounds drop
 `--thinking full` still beats the tier; and the ladder reporting its own tiers in vocabulary a user
 can type.
 
+### `/ctx` may show the backend's context window, not the one pi enforces (filed 2026-12-04)
+
+Same session, same model, two numbers: `/context` reported `722.7k / 1 966 080` while `pi-ctx` reported
+`231k / 262 144`. `models.json` says `contextWindow: 262144` for `gufo/flash-next`, and the session's own
+compaction history agrees (passes at ~246.6k = 262 144 − 16 384 reserve), so **262 144 is the effective
+window**. The larger figure is `usage.contextWindow` — the value the provider surfaces — and
+`ext/ctx.ts:96` prefers it: `usage.contextWindow || model?.contextWindow`.
+
+Consequence: `/ctx` can render "38% of window" while the harness is at 94% of its own threshold, which is
+the one number the extension exists to make readable. Decide, then fix: either show the registry window
+(pi's compaction input) and label the provider's as secondary, or show both with the enforced one first.
+Not fixed on finding because which-number-is-authoritative is a design call, not a bug sweep.
