@@ -493,23 +493,41 @@ test("CLI: a mid-session model change is flagged, and the window is the current 
   assert.equal(j.status, "OVER THRESHOLD");
 });
 
-test("installed as a symlink on PATH, it still runs (and does not exit silently)", () => {
-  // The documented install is `ln -s bin/pi-ctx.mjs ~/.pi/agent/bin/pi-ctx`. Node
-  // resolves that symlink before setting import.meta.url, so a naive main-entry
-  // check makes the installed tool print nothing and exit 0. That failure is
-  // silent *and* successful-looking, which is the worst pairing available, so it
-  // gets a test of the real install shape: exec the symlink, expect a readout.
-  const dir = mkdtempSync(join(tmpdir(), "pi-ctx-install-"));
-  const link = join(dir, "pi-ctx");
-  symlinkSync(CLI, link);
-  chmodSync(CLI, 0o755);
+test("installed on PATH, it still runs — by symlink on POSIX, by .cmd on Windows", () => {
+  // The documented install differs by platform, and the failure mode each one risks is silent:
+  //  - POSIX: `ln -s bin/pi-ctx.mjs ~/.pi/agent/bin/pi-ctx`. Node resolves the symlink before it
+  //    sets import.meta.url, so a naive main-entry check makes the installed tool print nothing
+  //    and exit 0 — silent *and* successful-looking, the worst pairing available.
+  //  - Windows: an extensionless file does not execute from PATH at all, and `%~dp0` inside a
+  //    copied shim points at the copy rather than the code. So `bin\` goes on PATH and
+  //    `pi-ctx.cmd` launches the .mjs beside it.
+  // Each branch runs the shape that platform actually installs, not the one that happens to work here.
   const agent = mkdtempSync(join(tmpdir(), "pi-ctx-agent4-"));
   writeFileSync(join(agent, "models.json"), JSON.stringify({
     providers: { testprov: { models: [{ id: "testmodel", contextWindow: 100_000 }] } },
   }));
   const { path } = write("s.jsonl", [header(), system("s1", null), user("u1", "s1"),
     asst("a1", "u1", { total: 40_000 })]);
-  const out = execFileSync(link, ["--session", path, "--agent-dir", agent], { encoding: "utf8" });
+
+  let out;
+  if (process.platform === "win32") {
+    // PATH lookup of the shim, through cmd.exe. `/d /s` with the command as a single quoted string
+    // is cmd's own rule for "quote everything after this"; handing Node's usual argv array to cmd
+    // instead mangles the quotes around paths that contain spaces.
+    const bin = dirname(CLI);
+    const cmd = process.env.ComSpec || "cmd.exe";
+    const r = spawnSync(cmd, ["/d", "/s", "/c",
+      `"pi-ctx.cmd" --session "${path}" --agent-dir "${agent}"`],
+      { encoding: "utf8", env: { ...process.env, PATH: `${bin};${process.env.PATH}` } });
+    assert.equal(r.status, 0, `cmd exited ${r.status}:\n${r.stderr}`);
+    out = r.stdout;
+  } else {
+    const dir = mkdtempSync(join(tmpdir(), "pi-ctx-install-"));
+    const link = join(dir, "pi-ctx");
+    symlinkSync(CLI, link);
+    chmodSync(CLI, 0o755);
+    out = execFileSync(link, ["--session", path, "--agent-dir", agent], { encoding: "utf8" });
+  }
   assert.match(out, /used 40 000 tokens/, "the installed tool must produce a readout");
   assert.match(out, /40\.0% of window/);
 });
@@ -903,16 +921,11 @@ test("the seam is one-directional: no library imports the CLI, and format import
 // ---------------------------------------------------------------------------
 
 const SALVAGE = join(fileURLToPath(import.meta.url), "..", "bin", "pi-salvage.mjs");
-const LEGACY = join(fileURLToPath(import.meta.url), "..", "tools", "legacy", "recover-thinking.py");
-
-// The port's acceptance test is a comparison, and a comparison needs both sides. The
-// archived Python is the reference (tools/legacy/README.md), so where python3 exists the
-// suite runs it; where it doesn't, these tests skip rather than quietly becoming weaker
-// than the milestone claims. A skip is visible in the report; an unrun comparison is not.
-const HAVE_PY = (() => {
-  try { execFileSync("python3", ["--version"], { stdio: "ignore" }); return true; }
-  catch { return false; }
-})();
+// The port of recover-thinking.py used to be accepted by running the archived Python side by
+// side (tools/legacy/, kept as the reference). That pin is retired deliberately: the Python is a
+// historical artifact now, and once the rendering is allowed to diverge from it on purpose, byte
+// equality stops being a specification and becomes a second implementation to maintain. What the
+// comparison protected is asserted directly below, against the tool's own contract.
 
 /**
  * Run a CLI and return { code, out, err } — never throwing, and always giving both
@@ -926,11 +939,6 @@ function runCli(file, args, opts = {}) {
     { encoding: "utf8", timeout: 15_000, ...opts });
   return { code: r.status ?? -1, out: r.stdout ?? "", err: r.stderr ?? "" };
 }
-const runPy = (args) => {
-  const r = spawnSync("python3", [LEGACY, ...args], { encoding: "utf8" });
-  return { code: r.status ?? -1, out: r.stdout ?? "", err: r.stderr ?? "" };
-};
-
 /**
  * A session with the shapes recovery has to handle, plus a fork.
  *
@@ -956,46 +964,68 @@ function salvageFixture(extra = []) {
   ]).path;
 }
 
-test("pi-salvage lists exactly what the archived Python lists, with the branch column appended", (t) => {
-  if (!HAVE_PY) return t.skip("python3 not installed — the legacy comparison cannot run");
+test("the listing's shape is the contract: header, one row per killed turn, our lines appended", () => {
+  // The header and its widths are pinned literally. They are what makes the listing diffable by
+  // eye and greppable by field, which is the property the legacy comparison used to guarantee —
+  // it just guaranteed it by quoting a dead tool.
   const path = salvageFixture();
-  const py = runPy(["--session", path]);
   const mine = runCli(SALVAGE, ["--session", path]);
-  assert.equal(mine.code, py.code, `exit codes differ: py ${py.code}, ours ${mine.code}`);
-  const pyLines = py.out.split("\n");
-  const myLines = mine.out.split("\n");
-  // Ours may run longer, but only by the two lines this tool adds when there is more
-  // than one tip to tell apart. Anything else in the surplus is an unexplained difference.
-  const extra = myLines.slice(pyLines.length);
-  assert.ok(extra.every((l) => l === "" || /^  (tips:|\d+ killed turns:)/.test(l)),
-    `unexpected extra lines: ${JSON.stringify(extra)}`);
-  pyLines.forEach((p, i) => {
-    // The strongest form of "unchanged": every line the Python printed is a literal
-    // prefix of ours, so the only difference is the appended column — including the
-    // header, which means the field widths still agree character for character.
-    assert.ok(myLines[i].startsWith(p),
-      `line ${i}:\n  legacy: ${JSON.stringify(p)}\n  ours:   ${JSON.stringify(myLines[i])}`);
-  });
-  // And the column is real, not an empty pad.
-  assert.ok(myLines.some((l) => l.endsWith("live")), "no live rows in a fixture that has them");
+  assert.equal(mine.code, 0, mine.err);
+  const lines = mine.out.split("\n");
+  assert.equal(lines[0], `session: ${path}`, "must name the file it read, before anything else");
+  assert.match(lines[1], /^  id\s+time \(UTC\)\s+stop\s+thinking\s+text\s+on$/,
+    `header drifted, which shifts every column:\n${lines[1]}`);
+  // Identified by what follows the id — a UTC timestamp — rather than by id length: pi writes
+  // short ids in fixtures and 8-hex ids in real sessions, and a column test that only fits one of
+  // those is a test of the fixture.
+  const rows = lines.filter((l) => /^  \S+\s{2,}\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\s/.test(l));
+  const ids = rows.map((l) => l.trim().split(/\s+/)[0]).sort();
+  assert.deepEqual(ids, ["a3", "k1", "k2", "k3", "k4"],
+    "every killed turn listed — including the dead branch's — and nothing that was not killed");
+  // Everything that is not the table: the `session:` line already asserted above, plus the
+  // summary lines this tool adds. Anything else in that set is an unexplained change of shape.
+  const notes = lines.filter((l) => l.trim() !== "" && !l.startsWith("  ") && !l.startsWith("session:"));
+  assert.ok(notes.every((l) => /^\d+ killed turns?:/.test(l) || /^tips:/.test(l)),
+    `unexpected lines outside the table: ${JSON.stringify(notes)}`);
 });
 
-test("dumps are byte-identical to the archived Python, for every shape of killed turn", (t) => {
-  if (!HAVE_PY) return t.skip("python3 not installed");
+test("a dump carries what was stored, and a turn that stored none says so", () => {
+  // The five shapes the fixture holds, in the order the tool has to tell them apart: thinking and
+  // text, text only, thinking on a branch that was abandoned, and an error round that streamed
+  // nothing at all. The last one is the reason a dump cannot just be `stdout`: an empty document
+  // with exit 0 reads as "there was nothing there" when the truth is "the round died before
+  // anything landed", so the note goes to stderr and the exit stays clean.
   const path = salvageFixture();
-  for (const id of ["k1", "k2", "k3", "k4", "a3"]) {
-    const py = runPy(["--session", path, id]);
-    const mine = runCli(SALVAGE, ["--session", path, id]);
-    assert.equal(mine.code, py.code, `${id}: exit ${mine.code} vs ${py.code}`);
-    assert.equal(mine.out, py.out, `${id}: dump differs`);
-    assert.ok(py.out.length > 0 || id === "k4", `${id}: nothing to compare`);
-  }
+  const dump = (id) => runCli(SALVAGE, ["--session", path, id]);
+
+  const both = dump("k1");
+  assert.equal(both.code, 0, both.err);
+  assert.match(both.out, /^=== killed turn k1 \S+ stop=length ===$/m,
+    "the header names the turn and why it stopped");
+  assert.ok(both.out.includes("a \u{1F914} and a plan"), "thinking must be dumped");
+  assert.ok(both.out.includes("partial reply"), "text must be dumped");
+
+  const textOnly = dump("k2");
+  assert.ok(textOnly.out.includes("text only"), "a text-only dump must still carry the text");
+  assert.ok(!/--- thinking /.test(textOnly.out), "no thinking section when there is no thinking");
+
+  const offBranch = dump("k3");
+  assert.ok(offBranch.out.includes("thinking from the dead branch"),
+    "a dump is by id, not by whichever branch happens to be live");
+
+  const empty = dump("k4");
+  assert.equal(empty.code, 0, `a turn with nothing stored is a fact, not an error: ${empty.err}`);
+  assert.match(empty.err, /stored no thinking and no text/, "and it has to be *said*, on stderr");
+
+  const missing = dump("nope1234");
+  assert.notEqual(missing.code, 0, "an id that is not in the file is a wrong request");
 });
 
 test("sizes count characters, not UTF-16 code units", () => {
-  // "a 🤔 and a plan" is 13 code points and 14 UTF-16 units. The size column is the index
-  // is 14 code points and 15 UTF-16 units — the point being the 1-unit gap, which is what
-  // `.length` would get wrong. Both numbers are checkable: python3 len() agrees below.
+  // "a 🤔 and a plan" is 14 code points but 15 UTF-16 units: the gap is one, and it is exactly
+  // what `.length` reports wrong. The size column is an index a reader uses to decide whether a
+  // dump is worth pulling into context, so it counts what a person counts, not what a UTF-16
+  // buffer holds. Checked against the fixture's own string rather than against another runtime.
   const path = salvageFixture();
   const j = runCli(SALVAGE, ["--session", path, "--json"]);
   assert.equal(j.code, 0, j.err);
@@ -1003,11 +1033,7 @@ test("sizes count characters, not UTF-16 code units", () => {
   const k1 = rows.find((r) => r.id === "k1");
   assert.equal(k1.thinking, 14, "counted UTF-16 units — Array.from, not .length");
   assert.equal(k1.text, "partial reply".length);
-  if (HAVE_PY) {
-    const py = runPy(["--session", path, "--json"]);
-    const pyRow = py.out.trim().split("\n").map((l) => JSON.parse(l)).find((r) => r.id === "k1");
-    assert.equal(k1.thinking, pyRow.thinking);
-  }
+
 });
 
 test("the `on` column names the tip, and --live / --branch filter on it", () => {
