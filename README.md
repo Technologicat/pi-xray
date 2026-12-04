@@ -80,10 +80,11 @@ lookup it expands against the *caller's* cwd — reproduced on a Windows runner,
 looked for `pi-ctx.mjs` in whatever directory the user was standing in. The cost is one re-run after
 moving the checkout, which is the same obligation an npm global install already carries.
 
-The launcher sits beside the code rather than in a `bin` of its own because `%~dp0` — the directory of
-the running `.cmd` — is how it finds the `.mjs`, and a copied or linked shim names the *copy's*
-directory. Extensionless files are not what `cmd.exe` runs from `PATH`, which is the whole reason the
-`.cmd` exists. **Status:** launchers and module loading are exercised by the Windows CI leg; the
+This replaced an earlier design that shipped a static `.cmd` beside the `.mjs` and located the code with
+`%~dp0`. That mechanism does not exist to be trusted: when `cmd.exe` reaches a batch file through a bare
+PATH lookup, `%0` carries the name *as typed*, so `%~dp0` expands against the caller's current directory
+and the launcher goes looking for `pi-ctx.mjs` beside whatever directory the user was standing in. It was
+reproduced on a Windows runner — which is why nothing about the shipped launcher depends on it now.. the
 session-directory logic is not yet passing there (see *Portability*).
 
 **Update, same day: supported.** All 72 tests pass on `windows-latest` across Node 22, 24 and 26. Nine
