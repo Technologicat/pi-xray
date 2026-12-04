@@ -511,14 +511,16 @@ test("installed on PATH, it still runs — by symlink on POSIX, by .cmd on Windo
 
   let out;
   if (process.platform === "win32") {
-    // PATH lookup of the shim, through cmd.exe. `/d /s` with the command as a single quoted string
-    // is cmd's own rule for "quote everything after this"; handing Node's usual argv array to cmd
-    // instead mangles the quotes around paths that contain spaces.
+    // PATH lookup of the shim, through cmd.exe. `windowsVerbatimArguments` is the whole trick: by
+    // default Node re-quotes each argument for the child and emits \" which cmd.exe does not treat
+    // as a quote, so the command arrives as \"pi-ctx.cmd\" and fails as "not recognized". Verbatim
+    // hands cmd the string we composed. `/s` keeps cmd from stripping quotes by its own heuristic.
     const bin = dirname(CLI);
     const cmd = process.env.ComSpec || "cmd.exe";
     const r = spawnSync(cmd, ["/d", "/s", "/c",
       `"pi-ctx.cmd" --session "${path}" --agent-dir "${agent}"`],
-      { encoding: "utf8", env: { ...process.env, PATH: `${bin};${process.env.PATH}` } });
+      { encoding: "utf8", windowsVerbatimArguments: true,
+        env: { ...process.env, PATH: `${bin};${process.env.PATH}` } });
     assert.equal(r.status, 0, `cmd exited ${r.status}:\n${r.stderr}`);
     out = r.stdout;
   } else {
