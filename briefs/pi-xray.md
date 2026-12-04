@@ -193,8 +193,17 @@ second") is the documented use and should be the README's first example.
     only in this brief's prose, in the phrase "the salvage test" for the extractor's acceptance
     test. That phrase is now **the cold-reader test**, which is what the test actually is, so the
     word has one owner.
-- Does the `/ctx` **pi extension** (in-memory readout, no subprocess, sees the in-flight round)
-  live in this repo too? It reuses `lib/context.mjs` verbatim, so yes by the same coupling
-  argument — but it is a separate milestone, and pi extensions have their own packaging
-  (`docs/extensions.md`). Deferred item filed here, not built.
+- ~~Does the `/ctx` pi extension live in this repo too?~~ **Built 2026-12-03, in this repo**
+  (`ext/ctx.ts`), by the coupling argument it predicted: it shares `statusOf` and
+  `COMPACTION_DEFAULTS` with `lib/context.mjs`, so CLI and command cannot drift apart. Two properties
+  worth keeping in mind when it changes:
+  - **It imports nothing from pi at runtime.** Its pi import is `import type`, erased at load, so a pi
+    upgrade that moves the accounting modules cannot break the readout — the same argument that keeps
+    `pi-salvage` off pi's modules entirely.
+  - **It reports through `ctx.ui.notify()`, which is TUI-only and never written to the session file.**
+    A `/ctx` reading therefore leaves no forensic trace, and cannot be cited later. That is a deliberate
+    trade (a session entry per readout would be log pollution for a number re-derivable from each
+    entry's own `usage`), but it has a consequence: the citable readout is `pi-ctx`, and a claim about
+    what `/ctx` once printed is unverifiable by construction. Learned the hard way on 2026-12-04, when
+    a context figure asserted from memory turned out to have never been measured at all.
 - Electra: check `~/.pi/agent/bin/recover-thinking` exists when the laptop is back.

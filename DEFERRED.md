@@ -31,74 +31,6 @@ lags the live value by roughly the current streaming message, which is why bash 
 tool cannot be codemode-only and zero-schema today. Extension tools reachable from codemode would
 make this decision free rather than near-free, and that is pi's call to make.
 
-### Pi session log extractor — filed 2026-10-18, moved here 2026-12-01
-Moved from the `lmstudio_mcp` workspace `DEFERRED.md`, because the code it describes belongs to
-this repo, not to the artifact workspace. Original wording kept where it still holds.
-
-A counterpart to `cc-log-extract.py` (`~/Documents/koodit/substrate-independent/scripts/`) that
-parses pi JSONL sessions (`~/.pi/agent/sessions/**/*.jsonl`) into readable Markdown. Same modes
-(`summary`/`edits`/`full`/`none` for tools), same multi-session input, same model-tracking header.
-
-- **Design question, now answered:** the open choice was "`--format pi` on the existing script vs
-  a sister script". Neither: a JS tool here (`bin/pi-transcript`), because pi's session schema
-  differs enough that the parser logic is non-trivially different anyway (compaction entries,
-  thinking levels, model switches, different tool names, a `parentId` tree), and because JS
-  reaches pi's own `buildSessionProjection` — which is what makes the `--context` mode possible.
-  `cc-log-extract`'s own logic is CC-specific (`message.model` shapes, CC-turn tagging), so a
-  shared CLI with a format dispatcher would share almost no code and couple two moving targets.
-- **The motivation that sharpened it:** salvage *chats* — logs with tool output stripped, small
-  enough to hand to a model in another frontend and discuss what happened in the terminal.
-  Proven on Claude Code logs → claude.ai.
-- **Reuse rather than rediscover:** `lib/session.mjs` owns session-dir encoding
-  (cwd → `--…--`), a read-only tolerant reader (pi's `loadEntriesFromFile()` appends a newline;
-  unsafe on a live session), and tree/branch tips. The fidelity trick — import pi's code instead
-  of re-deriving it — only works in JS.
-
-### Pi session log extractor — filed 2026-10-18, moved here 2026-12-01
-Moved from the `lmstudio_mcp` workspace `DEFERRED.md`, because the code it describes belongs to
-this repo, not to the artifact workspace. Original wording kept where it still holds.
-
-A counterpart to `cc-log-extract.py` (`~/Documents/koodit/substrate-independent/scripts/`) that
-parses pi JSONL sessions (`~/.pi/agent/sessions/**/*.jsonl`) into readable Markdown. Same modes
-(`summary`/`edits`/`full`/`none` for tools), same multi-session input, same model-tracking header.
-
-- **Design question, now answered:** the open choice was "`--format pi` on the existing script vs
-  a sister script". Neither: a JS tool here (`bin/pi-transcript`), because pi's session schema
-  differs enough that the parser logic is non-trivially different anyway (compaction entries,
-  thinking levels, model switches, different tool names, a `parentId` tree), and because JS
-  reaches pi's own `buildSessionProjection` — which is what makes the `--context` mode possible.
-  `cc-log-extract`'s own logic is CC-specific (`message.model` shapes, CC-turn tagging), so a
-  shared CLI with a format dispatcher would share almost no code and couple two moving targets.
-- **The motivation that sharpened it:** salvage *chats* — logs with tool output stripped, small
-  enough to hand to a model in another frontend and discuss what happened in the terminal.
-  Proven on Claude Code logs → claude.ai.
-- **Reuse rather than rediscover:** `lib/session.mjs` owns session-dir encoding
-  (cwd → `--…--`), a read-only tolerant reader (pi's `loadEntriesFromFile()` appends a newline;
-  unsafe on a live session), and tree/branch tips. The fidelity trick — import pi's code instead
-  of re-deriving it — only works in JS.
-
-### `/ctx` as a pi extension, reusing `lib/context.mjs`
-The CLI reads the session JSONL, so a round in flight is invisible and the leaf is inferred from
-file order. A pi extension has neither limit — `ctx.sessionManager.getLeafId()` and the
-in-memory message list are the live values — and `docs/extensions.md` shows the command path.
-The compute core already takes plain data, so the extension is a renderer plus a `/ctx` command,
-not a rewrite.
-- **Why deferred:** the CLI covers the need today. Worth doing when the in-flight number
-  actually matters (long agentic turns), or when `/ctx` beats a shell round trip enough to pay
-  for another entry point. Belongs in this repo by the same coupling argument as everything else
-  here; pi packaging is a separate question (`docs/packages.md`).
-
-### `/ctx` as a pi extension, reusing `lib/context.mjs`
-The CLI reads the session JSONL, so a round in flight is invisible and the leaf is inferred from
-file order. A pi extension has neither limit — `ctx.sessionManager.getLeafId()` and the
-in-memory message list are the live values — and `docs/extensions.md` shows the command path.
-The compute core already takes plain data, so the extension is a renderer plus a `/ctx` command,
-not a rewrite.
-- **Why deferred:** the CLI covers the need today. Worth doing when the in-flight number
-  actually matters (long agentic turns), or when `/ctx` beats a shell round trip enough to pay
-  for another entry point. Belongs in this repo by the same coupling argument as everything else
-  here; pi packaging is a separate question (`docs/packages.md`).
-
 ### Tiered truncation: the age tiers should reach every knob — filed 2026-12-03
 `pi-transcript`'s ladder keeps the last five prompts and three replies whole and cuts the middle at
 600–800 chars, but the age tier exists **only for prose**: `--thinking`, `--results` and `--args` are
@@ -116,3 +48,28 @@ Exit test: a fixture where recent rounds keep thinking heads and far rounds drop
 `--thinking full` still beats the tier; and the ladder reporting its own tiers in vocabulary a user
 can type.
 
+### Windows: four failures left, with the diagnosis done (filed 2026-12-04)
+
+The Windows leg went 63/72 → 66/72 today (file-URL imports, and retiring the Python comparison). Four
+remain, and they are **not** one problem:
+
+- **`lib/session.mjs` `resolveLikePi`** — throws `File URL path must be absolute` for a `file://` cwd
+  (test 29's hostile input `file:///tmp/from-a-url`). Cause is visible: the helper does
+  `fileURLToPath(s)` and on Windows the URL's path `/tmp/from-a-url` is not an absolute Windows path,
+  so Node throws instead of the tool degrading. Fix is to try the conversion and pass the string
+  through on failure — the encoding only needs a deterministic directory name, not a valid path.
+  **One guard, ~3 lines.**
+- **Test 30** asserts `PI_XRAY_SESSION_DIR` yields the literal `'/xray-only'`; on Windows `resolve()`
+  correctly returns `'D:\xray-only'`. The *expectation* hard-codes a POSIX shape. Build the expected
+  value with the platform api, or from a temp dir, and the test says what it means on both. **~3 lines.**
+- **Test 38** expects `['new.jsonl','old.jsonl']` while `sessionFiles` returns absolute paths. Same
+  class: compare basenames, since the property under test is "only .jsonl, newest first". **~2 lines.**
+- **Test 35** is the one real unknown: `samePath` says equal where pi's `pathsEqual` says false for a
+  `C:\Pi\Sessions` pair on a real Windows box. The flip-the-platform test has been green for weeks,
+  because flipping selects a comparison branch without exercising how the paths were built — the
+  README's Portability section now says exactly this. Needs pi's win32 branch read, not guessed
+  (`getPathComparisonKey`), and it is the item that may turn out to want a Windows box.
+
+Not scoped here: whether pi's *own* session-dir encoding of a drive letter is what `sessionDirFor`
+reproduces. That code comment says pi's win32 branch is "not mirrored", so a mismatch would be a design
+question about whether to mirror it at all — see README *Portability*.
