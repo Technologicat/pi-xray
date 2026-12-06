@@ -9,7 +9,7 @@ Design lives in `briefs/`, not-now work in `DEFERRED.md`, durable rules in `~/.p
 `lib/session.mjs`, `lib/context.mjs`, `lib/format.mjs`. 33 tests pass; output is byte-identical to the
 pre-split tool across every mode.
 
-**Milestone 3 is done** — `bin/pi-salvage`, installed on maia and pleione; the loose
+**Milestone 3 is done** — `bin/pi-salvage`, installed on the personal machine and the AI server; the loose
 `~/.pi/agent/bin/recover-thinking` is retired on both (archived in-repo). Acceptance gate met: dumps
 byte-identical to the archived Python on the 33-killed-turn poseman session (8 ids, 65 B to 66 KB),
 and in list mode every legacy line is a literal prefix of ours. 41 tests, 0 skipped.
@@ -23,7 +23,7 @@ and in list mode every legacy line is a literal prefix of ours. 41 tests, 0 skip
 - `bin/` created; `pi-ctx.mjs` moved to `bin/pi-ctx.mjs`; symlinks retargeted on all three machines.
 
 **Milestone 4 is done** — `bin/pi-transcript` (transcript + `--context`), 51 tests, installed on
-maia and pleione, documented in the README and marked in the brief. The cold-reader criterion was
+the personal machine and the AI server, documented in the README and marked in the brief. The cold-reader criterion was
 **amended with the user's agreement 2026-12-03**: compression is data-dependent, so the claim is
 4–7× on the whole session (self-reporting) and any budget reachable by a declared range — not a
 fixed 20 k for a 150 k session. Never dropping a turn is a feature the user endorsed explicitly;
@@ -52,12 +52,12 @@ carry the symlink. Note also that pi's own status line already shows share of th
 (`68.2% / 262k (auto)`) — `/ctx` is the threshold-relative view plus the verdict, and the README
 says so; nobody should read the two as duplicates.
 
-**What is left in the milestone:** electra only (`git pull` + the three symlinks + remove the loose
+**What is left in the milestone:** the work machine only (`git pull` + the three symlinks + remove the loose
 `recover-thinking`), and one optional cold-reader round-trip by a second model — the qualitative
 clause the mechanical test only approximates. Beyond that, the repo's open questions are in the
 brief (the `/ctx` extension being the live one).
 
-**Fleet state as of now:** `electra` was unreachable during this milestone (no route to host), so it
+**Fleet state as of now:** `the work machine` was unreachable during this milestone (no route to host), so it
 still has the *old* layout: a dangling `~/.pi/agent/bin/pi-ctx` symlink pointing at the pre-`bin/`
 path, no `pi-salvage`, and the retired loose `recover-thinking`. The fix, next time it's up:
 `cd ~/Documents/koodit/pi-xray && git pull && ln -sfn ~/Documents/koodit/pi-xray/bin/pi-ctx.mjs
@@ -88,7 +88,7 @@ path, no `pi-salvage`, and the retired loose `recover-thinking`. The fix, next t
   `releases/1.8.0/…`. pi's accounting is imported, never reimplemented, so an upgrade that moves these
   files breaks this tool first: **run the tests after every upgrade** — that is how 1.8.0 was absorbed
   (64 green before the session, 71 after).
-- Node on the fleet: maia 24.16, pleione 26.13, electra 24.18.
+- Node on the fleet: personal machine 24.16, AI server 26.13, work machine 24.18.
 - Session files are read-only here by contract: pi's `loadEntriesFromFile()` appends a newline, which is
   why the reader is hand-rolled and tolerant. Note that `pi-salvage` needs **no pi import at all** —
   reading a session is not the same job as counting tokens — so it starts fast and cannot be broken by

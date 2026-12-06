@@ -91,8 +91,8 @@ no such check is a metric, not a capability.
 ## `pi-salvage` — recover-thinking, ported
 
 Today: `~/.pi/agent/bin/recover-thinking`, Python, ~150 lines, and **unversioned** —
-`~/Documents/koodit` is not a repo, so the only copies are two on maia (identical md5) and one
-hand-placed on pleione. Electra unchecked (offline tonight). Documented in the global
+`~/Documents/koodit` is not a repo, so the only copies are two on the personal machine (identical md5) and one
+hand-placed on the AI server. The work-machine box unchecked (offline tonight). Documented in the global
 `~/.pi/agent/AGENTS.md` ("Recovering truncated thinking"), which means the other boxes are told
 to use a tool they may not have and nobody can diff. Hence: git it.
 
