@@ -16,6 +16,8 @@ silently.
 Repo and CLI names are deliberately different: the repo is `pi-xray`, the commands stay literal
 about what they do, so what lands on `PATH` is `pi-ctx`, `pi-salvage` and `pi-transcript`.
 
+For my stance on AI contributions, see the [collaboration guidelines](https://github.com/Technologicat/substrate-independent/blob/main/collaboration.md).
+
 ---
 
 ## `pi-ctx` — context-usage readout
