@@ -67,13 +67,16 @@ One symlink per tool: `bin/` holds the entry points, `lib/` the shared reader an
 accounting. The installed name comes from the symlink, so the `.mjs` (which Node needs,
 to read the file as ESM rather than CommonJS) is never typed.
 
-**Windows.** No symlink step. Each tool ships a `.cmd` launcher beside its `.mjs`, and the repo's
-`bin\` goes on `PATH`:
+**Windows.** Run the installer to generate the three `.cmd` launchers.
 
 ```powershell
 git clone git@github.com:Technologicat/pi-xray.git $HOME\Documents\koodit\pi-xray
-$HOME\Documents\koodit\pi-xray\bin\install-windows.ps1        # writes launchers to ~\.pi\agent\bin
+& "$HOME\Documents\koodit\pi-xray\bin\install-windows.ps1"
 ```
+
+The launchers go in `$env:USERPROFILE\.pi\agent\bin` by default. Use `-BinDir` to choose another
+destination. For a plain shell, add that destination directory to `PATH` if needed. The installer
+reports when the directory is missing from `PATH`.
 
 The installer **generates** each `.cmd` with the absolute path to its `.mjs` baked in, rather than
 shipping a static shim that locates the code from its own directory. That choice is forced, not
@@ -82,25 +85,18 @@ lookup it expands against the *caller's* cwd — reproduced on a Windows runner,
 looked for `pi-ctx.mjs` in whatever directory the user was standing in. The cost is one re-run after
 moving the checkout, which is the same obligation an npm global install already carries.
 
-This replaced an earlier design that shipped a static `.cmd` beside the `.mjs` and located the code with
-`%~dp0`. That mechanism does not exist to be trusted: when `cmd.exe` reaches a batch file through a bare
-PATH lookup, `%0` carries the name *as typed*, so `%~dp0` expands against the caller's current directory
-and the launcher goes looking for `pi-ctx.mjs` beside whatever directory the user was standing in. It was
-reproduced on a Windows runner — which is why nothing about the shipped launcher depends on it now.. the
-session-directory logic is not yet passing there (see *Portability*).
-
 **Update, same day: supported.** All 72 tests pass on `windows-latest` across Node 22, 24 and 26. Nine
 Linux-invisible defects stood between the two states — module specifiers, `split("/")`, two literal POSIX
 paths, a `file://` cwd that had to refuse where pi refuses, the `cmd` quoting chain, a shim that could
 not locate its own code, and an assertion that assumed the host was case-sensitive. "We tested on
 Windows" is only worth what the CI matrix says it is.
 
-Inside pi this needs no `PATH` edit: pi prepends its agent `bin/` directory to
+With the default install directory, pi needs no `PATH` edit. It prepends its agent `bin/` directory to
 `PATH` for every shell command it runs (`utils/shell.js`, `getShellEnv`), so all
 three are available to the agent immediately — and they pick up
 `$PI_SESSION_FILE`, which names the session you are typing in.
 
-In a plain shell outside pi that directory is usually not on `PATH`, so either
+On POSIX, in a plain shell outside pi that directory is usually not on `PATH`, so either
 call it by path or add a symlink in a directory that is:
 
 ```sh
